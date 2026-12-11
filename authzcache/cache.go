@@ -118,7 +118,8 @@ func (d *Directory) Catalog(ctx context.Context, scope string) (*authz.Snapshot,
 	if err != nil {
 		return nil, err
 	}
-	return a.Snapshot(), nil
+	snapshot := a.Snapshot()
+	return &snapshot, nil
 }
 
 const maxBytes = 4 << 20

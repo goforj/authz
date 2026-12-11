@@ -46,7 +46,7 @@ func TestCatalog(t *testing.T) {
 	if !old.Allows(roles, "read") || a.Allows(roles, "write") || a.Allows(roles, "unknown") || a.Allows(nil, "read") {
 		t.Fatal("input alias or unexpected allow")
 	}
-	if a.Replace(1, sample("unknown")) == nil || a.Snapshot() != old {
+	if a.Replace(1, sample("unknown")) == nil || a.Snapshot().Revision() != old.Revision() {
 		t.Fatal("failed update published")
 	}
 	if err := a.Replace(old.Revision(), sample("write")); err != nil {

@@ -3,11 +3,12 @@ package authzhttp
 import (
 	"context"
 	"errors"
-	"github.com/goforj/authz"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/goforj/authz"
 )
 
 // TestMiddleware checks both the public response and whether the handler ran.

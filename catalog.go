@@ -55,15 +55,15 @@ func New(c Catalog) (*Access, error) {
 }
 
 // Snapshot returns a consistent view even while another goroutine replaces grants.
-func (a *Access) Snapshot() *Snapshot {
+func (a *Access) Snapshot() Snapshot {
 	if s := a.current.Load(); s != nil {
-		return s
+		return *s
 	}
-	return &Snapshot{}
+	return Snapshot{}
 }
 
 // Revision returns a process-local version for optimistic edits.
-func (s *Snapshot) Revision() uint64 { return s.revision }
+func (s Snapshot) Revision() uint64 { return s.revision }
 
 // Replace publishes c only if expected still matches. A failed edit leaves the reader unchanged.
 func (a *Access) Replace(expected uint64, c Catalog) error {
@@ -85,7 +85,7 @@ func (a *Access) Replace(expected uint64, c Catalog) error {
 func (a *Access) Allows(roles []Role, p Permission) bool { return a.Snapshot().Allows(roles, p) }
 
 // Allows reports whether any known role grants p in this revision.
-func (s *Snapshot) Allows(roles []Role, p Permission) bool {
+func (s Snapshot) Allows(roles []Role, p Permission) bool {
 	i, ok := s.index[p]
 	if !ok {
 		return false

@@ -22,7 +22,9 @@ func main() {
 	before := access.Snapshot()
 	fmt.Println("Before:", before.Allows(roles, "read"))
 	// Before: true
-	if err := access.Replace(before.Revision(), authz.Catalog{}); err != nil {
+	edit := before.Catalog()
+	delete(edit.Roles, "viewer")
+	if err := access.Replace(before.Revision(), edit); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("After:", access.Allows(roles, "read"))

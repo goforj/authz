@@ -28,7 +28,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	catalog := authz.Catalog{Permissions: []authz.Permission{"device:read"}, Roles: map[authz.Role][]authz.Permission{"viewer": {"device:read"}}}
+	catalog := authz.Catalog{
+		Permissions: []authz.Permission{"device:read"},
+		Roles:       map[authz.Role][]authz.Permission{"viewer": {"device:read"}},
+	}
 	if err := directory.PutCatalog(ctx, "north", catalog); err != nil {
 		log.Fatal(err)
 	}

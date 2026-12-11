@@ -57,14 +57,42 @@ This library is under development. Pin the resolved commit in your module while 
 | Group | Functions |
 | --- | --- |
 | Grants | [New, Allows](#new--allows) |
-| Live edits | [Snapshot, Revision, Replace](#snapshot--revision--replace) |
+| Effective permissions | [Grants, Permissions, Require](#grants--permissions--require) |
+| Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
 | HTTP | [authzhttp.Require](#authzhttprequire) |
 | Shared data | [authzcache.New, PutCatalog, PutRoles](#authzcachenew--putcatalog--putroles) · [Roles, Catalog](#roles--catalog) |
+| Revisioned reads | [Grants, PutGrants](#grants--putgrants) |
 
-### Snapshot · Revision · Replace
+### Grants · Permissions · Require
 
-Read a snapshot to keep several checks on the same revision. Publish a complete replacement with the revision you edited. A second editor must reload after a conflict. An empty catalog revokes all grants.
+Combine the current member's roles once when rendering a page with several actions. The returned list is sorted, contains no duplicates and can be changed without changing the grants. Still enforce record policies on the server.
+
+```go
+access, err := authz.New(authz.Catalog{
+	Permissions: []authz.Permission{"read", "export", "rename"},
+	Roles: map[authz.Role][]authz.Permission{
+		"viewer":   {"read"},
+		"reporter": {"read", "export"},
+	},
+})
+if err != nil {
+	log.Fatal(err)
+}
+grants := access.Snapshot().Grants("viewer", "reporter")
+fmt.Println(grants.Permissions())
+// [export read]
+fmt.Println("Export:", grants.Allows("export"))
+// Export: true
+fmt.Println(grants.Require("rename"))
+// authz: permission denied
+```
+
+If a trusted identity service already supplies individual permissions, validate them with `authz.NewGrants(keys...)`. For a single role check, continue to use `access.Allows`.
+
+### Snapshot · Catalog · Revision · Replace
+
+Read a snapshot to keep several checks on the same revision. Publish a complete replacement with the revision you edited. A second editor must reload after a conflict. The example removes the viewer role from an editable copy.
 
 ```go
 catalog := authz.Catalog{
@@ -79,7 +107,9 @@ roles := []authz.Role{"viewer"}
 before := access.Snapshot()
 fmt.Println("Before:", before.Allows(roles, "read"))
 // Before: true
-if err := access.Replace(before.Revision(), authz.Catalog{}); err != nil {
+edit := before.Catalog()
+delete(edit.Roles, "viewer")
+if err := access.Replace(before.Revision(), edit); err != nil {
 	log.Fatal(err)
 }
 fmt.Println("After:", access.Allows(roles, "read"))
@@ -180,7 +210,10 @@ directory, err := authzcache.New(store, fmt.Sprintf("demo-%d", time.Now().UnixNa
 if err != nil {
 	log.Fatal(err)
 }
-catalog := authz.Catalog{Permissions: []authz.Permission{"device:read"}, Roles: map[authz.Role][]authz.Permission{"viewer": {"device:read"}}}
+catalog := authz.Catalog{
+	Permissions: []authz.Permission{"device:read"},
+	Roles:       map[authz.Role][]authz.Permission{"viewer": {"device:read"}},
+}
 if err := directory.PutCatalog(ctx, "north", catalog); err != nil {
 	log.Fatal(err)
 }
@@ -219,11 +252,53 @@ func read(ctx context.Context, d *authzcache.Directory, organization, account st
 
 A cache miss returns `authzcache.ErrMiss`. A store failure returns its error. Reload from an authoritative source or stop the operation. Shared entries expire and independent writes can race. Read the [consistency limits](docs/behavior.md#shared-data) before choosing a revocation strategy.
 
+### Grants · PutGrants
+
+When both membership and role definitions can change, two independent reads can mix revisions. In the [SQLite administration example](examples/integrations/administration/service.go), one transaction changes the organization, advances its revision and records the editor. The next operation reads that revision from SQLite before asking the cache for the member's permissions.
+
+```go
+func (s service) resolve(ctx context.Context, org, subject string) (authz.Grants, error) {
+	var rev uint64
+	if err := s.db.QueryRowContext(ctx, "SELECT revision FROM organizations WHERE id=?", org).Scan(&rev); err != nil {
+		return authz.Grants{}, err
+	}
+	grants, err := s.directory.Grants(ctx, org, subject, rev)
+	if !errors.Is(err, authzcache.ErrMiss) {
+		return grants, err
+	}
+	var data []byte
+	err = s.db.QueryRowContext(ctx, "SELECT data FROM organizations WHERE id=? AND revision=?", org, rev).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return authz.Grants{}, authz.ErrConflict
+	}
+	if err != nil {
+		return authz.Grants{}, err
+	}
+	var st state
+	if err := json.Unmarshal(data, &st); err != nil {
+		return authz.Grants{}, err
+	}
+	access, err := authz.New(st.Catalog)
+	if err != nil {
+		return authz.Grants{}, err
+	}
+	grants = access.Snapshot().Grants(st.Members[subject]...)
+	if err := s.directory.PutGrants(ctx, org, subject, rev, grants); err != nil {
+		return authz.Grants{}, err
+	}
+	return grants, nil
+}
+```
+
+A delayed write to the old revision cannot restore the grant at the current revision. A hit costs one database revision lookup and one cache read. The application must never reuse a revision for different data. See [editing roles across processes](docs/behavior.md#editing-roles-across-processes) for the boundaries of this guarantee.
+
 ## Runnable examples
 
-Run these commands from the repository root. The examples use synthetic identities and require no credentials.
+Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite example needs a C compiler and cgo.
 
 - [`editor`](examples/editor/main.go) revokes a grant and detects a stale edit. Run `go -C examples/editor run .`
+- [`grants`](examples/grants/main.go) combines two roles for one member and lists effective permissions. Run `go -C examples/grants run .`
+- [`administration`](examples/integrations/administration/main.go) edits roles and membership with an audit trail in SQLite. Run `go -C examples/integrations/administration run .`
 - [`casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy. Run `go -C examples/integrations/casbin run .`
 - [`distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis. Run `go -C examples/integrations/distributed run .`
 - [`identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal. Run `go -C examples/integrations/identity run .`

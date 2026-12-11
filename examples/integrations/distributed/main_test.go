@@ -75,3 +75,47 @@ func checkStore(t *testing.T, writer, reader authzcache.Store) {
 		t.Fatal(err)
 	}
 }
+
+// TestRedisExpiry verifies that expiry and transport failures cannot revive a cached grant.
+func TestRedisExpiry(t *testing.T) {
+	addr := os.Getenv("AUTHZ_EXAMPLE_REDIS")
+	if addr == "" {
+		t.Skip("set AUTHZ_EXAMPLE_REDIS to run the expiry check")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { client.Close() })
+	directory, err := authzcache.New(rediscache.New(rediscache.Config{Client: client}), fmt.Sprintf("expiry-%d", time.Now().UnixNano()), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants, err := authz.NewGrants("read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := directory.PutGrants(ctx, "north", "alice", 1, grants); err != nil {
+		t.Fatal(err)
+	}
+	first, err := directory.Grants(ctx, "north", "alice", 1)
+	if err != nil || !first.Allows("read") {
+		t.Fatal("initial lookup", err)
+	}
+	for {
+		current, err := directory.Grants(ctx, "north", "alice", 1)
+		if err == authzcache.ErrMiss && !current.Allows("read") {
+			break
+		}
+		if err != nil || ctx.Err() != nil {
+			t.Fatal("expected expiry", err, ctx.Err())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := directory.Grants(ctx, "north", "alice", 1)
+	if err == nil || err == authzcache.ErrMiss || failed.Allows("read") {
+		t.Fatal("masked transport failure", err)
+	}
+}

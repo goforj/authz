@@ -46,6 +46,24 @@ Write an empty role list to record a member without grants. Forget removes the e
 
 **Consistency matters for revocation.** Overwriting a single key uses the store's consistency guarantees. Separate catalog and membership reads can observe different updates. A stale writer can repopulate revoked data. TTL alone cannot guarantee immediate revocation. Coordinate writers using the authoritative system. If an operation requires a consistent pair, read both from one transactional source or publish immutable entries under a shared revision and verify that revision before committing the protected write. Do not use the revision of a reconstructed catalog to coordinate replicas.
 
+## Editing roles across processes
+
+Run `go -C examples/integrations/administration run .` with Go 1.27, cgo and a C compiler. Alice starts with rename permission. Pat removes that grant. Alice's next check denies the action and Pat's second edit against the old revision fails.
+
+The example keeps a small organization's catalog and assignments in one SQLite row. Each edit reads the actor's current authority and checks the proposed change against a separate delegation rule. Managers can delegate read and rename. They cannot edit their own membership, give someone administrative privileges, or alter a protected role. The application writes the change, advances the revision and inserts an audit entry in one transaction. An audit failure rolls back the edit.
+
+A cache entry holds one member's effective permissions for an exact namespace, organization, subject and positive revision. A miss loads that revision from SQLite. If a newer edit has already replaced the row, the lookup returns `ErrConflict`. Repeat the operation with fresh authority. An empty grant set is a hit. A store outage stops the operation. No background refresh or notification is required.
+
+This strategy prevents old fills from replacing a newer decision. It cannot revoke an operation that has already read the previous revision. Recheck the revision inside the write transaction for sensitive operations. Get the revision from the authoritative store. Neither a client-provided value nor a process-local snapshot revision is suitable. Rotate the cache namespace if restoring older data or reusing organization IDs. Old entries remain until expiry. Directory.Forget removes only the separate role assignment entry.
+
+One revision per organization favors small teams. An edit makes every member in the organization cold on the next lookup. For large or frequently edited catalogs, measure that cost against an indexed database query. Use a durable monotonic revision that covers every input to the grant calculation. Keep ownership and other record-dependent checks outside the cached grant set.
+
+The [cross-process test](../examples/integrations/administration/service_test.go) gives two processes independent Redis clients and the same SQLite database. It replays a delayed cache fill after revoking Alice's role, then starts a reader and verifies that both processes deny access. Run it with a disposable Redis server.
+
+```sh
+AUTHZ_EXAMPLE_REDIS=127.0.0.1:6379 go -C examples/integrations test -race -count=1 -run '^TestReplica$' ./administration
+```
+
 ## Benchmarks
 
 Run from the repository root.

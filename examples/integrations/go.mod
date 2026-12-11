@@ -8,6 +8,7 @@ require (
 	github.com/casbin/casbin/v2 v2.135.0
 	github.com/goforj/auth v0.0.0-20261210210251-9d3b0f8df938
 	github.com/goforj/authz v0.0.0
+	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/redis/go-redis/v9 v9.22.0
 	goforj.dev/cache v0.7.0
 	goforj.dev/cache/driver/rediscache v0.7.0

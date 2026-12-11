@@ -23,6 +23,10 @@ for file in sorted(examples.rglob("main.go")):
         body = source[source.index("func renameRule"):].strip()
         usage = source[source.index("\trename := renameRule"):source.index("\n}", source.index("\trename := renameRule"))]
         body += "\n```\n\nAfter binding the rule, simulate a role change before the worker runs.\n\n```go\n" + textwrap.dedent(usage)
+    if name == "administration":
+        service = (file.parent / "service.go").read_text()
+        resolve = service[service.index("func (s service) resolve"):service.index("// change replaces")].strip()
+        text = text.replace("{{versioned}}", "```go\n" + resolve + "\n```")
     if name == "distributed":
         text = text.replace("{{read}}", "```go\n" + source[source.index("func read("):].strip() + "\n```")
     text = text.replace("{{"+name+"}}", "```go\n" + textwrap.dedent(body).strip() + "\n```")

@@ -1,0 +1,2 @@
+Owner: true
+Other account: false

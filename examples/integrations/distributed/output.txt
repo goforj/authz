@@ -1,0 +1,2 @@
+Read device: true
+Read device: false

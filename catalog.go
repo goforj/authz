@@ -76,13 +76,18 @@ func (s Snapshot) Revision() uint64 { return s.revision }
 
 // Replace publishes c only if expected still matches. A failed edit leaves the reader unchanged.
 func (a *Access) Replace(expected uint64, c Catalog) error {
+	return a.replace(expected, func(revision uint64) (*Snapshot, error) { return compile(c, revision) })
+}
+
+// replace serializes editors across both declaration styles and publishes only a valid revision.
+func (a *Access) replace(expected uint64, build func(uint64) (*Snapshot, error)) error {
 	a.writer.Lock()
 	defer a.writer.Unlock()
 	old := a.current.Load()
 	if old == nil || old.revision != expected {
 		return ErrConflict
 	}
-	next, err := compile(c, expected+1)
+	next, err := build(expected + 1)
 	if err != nil {
 		return err
 	}

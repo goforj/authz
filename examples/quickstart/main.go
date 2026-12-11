@@ -1,28 +1,23 @@
-// Command quickstart checks a member's roles against application-defined permissions.
+// Command quickstart checks a member's inherited permissions.
 package main
 
 import (
 	"fmt"
-	"log"
 
 	"github.com/goforj/authz"
 )
 
-// main checks two actions using the same roles.
+// main declares application roles at startup and checks one member.
 func main() {
-	access, err := authz.New(authz.Catalog{
-		Permissions: []authz.Permission{"device:read", "device:rename"},
-		Roles: map[authz.Role][]authz.Permission{
-			"viewer":   {"device:read"},
-			"operator": {"device:read", "device:rename"},
-		},
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	roles := []authz.Role{"viewer"}
-	fmt.Println("Read:", access.Allows(roles, "device:read"))
+	access := authz.MustNew(
+		authz.Role("viewer").Can("device:read"),
+		authz.Role("operator").Can("device:rename").Inherits("viewer"),
+	)
+	user := access.Grants("operator")
+	fmt.Println("Read:", user.Can("device:read"))
 	// Read: true
-	fmt.Println("Rename:", access.Allows(roles, "device:rename"))
-	// Rename: false
+	fmt.Println("Edit:", user.CanAll("device:read", "device:rename"))
+	// Edit: true
+	fmt.Println("Remove:", user.CanAny("device:delete", "device:archive"))
+	// Remove: false
 }

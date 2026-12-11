@@ -1,0 +1,87 @@
+// Command composition checks an owner and a scoped administrator against the same devices.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/goforj/authz"
+)
+
+type member struct {
+	id, org int
+	grants  authz.Grants
+}
+
+type device struct {
+	owner, org int
+	archived   bool
+}
+
+// main simulates two verified actors and a list of devices.
+func main() {
+	access, err := authz.NewRoles(
+		authz.Role("operator").Can("rename"),
+		authz.Role("admin").Can("rename:any").Inherits("operator"),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	current := member{7, 1, access.Grants("operator")}
+	resolve := func(context.Context) (member, bool) { return current, true }
+	rename := authz.Bind(resolve, authz.All(
+		sameOrganization,
+		authz.Not(archived),
+		authz.Any(owner, administrator),
+	))
+	devices := []device{
+		{owner: 7, org: 1},
+		{owner: 8, org: 1},
+		{owner: 7, org: 2},
+		{owner: 7, org: 1, archived: true},
+	}
+	ctx := context.Background()
+	allowed, err := rename.CanMany(ctx, devices)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Operator:", allowed)
+	// Operator: [true false false false]
+	current.grants = access.Grants("admin")
+	allowed, err = rename.CanMany(ctx, devices)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Admin:", allowed)
+	// Admin: [true true false false]
+}
+
+// sameOrganization keeps tenant isolation outside the administrator override.
+func sameOrganization(_ context.Context, m member, d device) error {
+	if m.org != d.org {
+		return authz.ErrHidden
+	}
+	return nil
+}
+
+// archived is a positive predicate. Not reverses its ordinary denial.
+func archived(_ context.Context, _ member, d device) error {
+	if !d.archived {
+		return authz.ErrDenied
+	}
+	return nil
+}
+
+// administrator checks an explicit grant rather than a special role name.
+func administrator(_ context.Context, m member, _ device) error {
+	return m.grants.Require("rename:any")
+}
+
+// owner requires both a grant and ownership of the stored device.
+func owner(_ context.Context, m member, d device) error {
+	if m.id != d.owner {
+		return authz.Deny("device belongs to another member")
+	}
+	return m.grants.Require("rename")
+}

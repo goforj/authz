@@ -75,3 +75,28 @@ func TestInheritedWords(t *testing.T) {
 		t.Fatal("incorrect transitive closure")
 	}
 }
+
+// TestReplaceRoles checks revocation across generations and shared revision conflicts.
+func TestReplaceRoles(t *testing.T) {
+	viewer := Role("viewer")
+	editor := Role("editor").Can("edit").Inherits(viewer)
+	lead := Role("lead").Inherits("editor")
+	a := MustNew(viewer.Can("read", "export"), editor, lead)
+	before := a.Snapshot()
+	if err := a.ReplaceRoles(1, viewer.Inherits("lead"), editor, lead); err == nil || a.Snapshot().Revision() != 1 {
+		t.Fatal("invalid graph published")
+	}
+	if err := a.ReplaceRoles(1, viewer.Can("read"), editor, lead); err != nil {
+		t.Fatal(err)
+	}
+	now := a.Grants("lead")
+	if !now.CanAll("read", "edit") || now.Can("export") || !before.Grants("lead").Can("export") {
+		t.Fatal("revocation")
+	}
+	if a.Replace(1, Catalog{}) != ErrConflict || a.ReplaceRoles(1, viewer.Can("export")) != ErrConflict {
+		t.Fatal("stale edit")
+	}
+	if err := a.ReplaceRoles(2); err != nil || a.Grants("lead").Can("edit") {
+		t.Fatal("clear", err)
+	}
+}

@@ -44,6 +44,21 @@ func MustNew(definitions ...Definition) *Access {
 // It rejects duplicate roles, unknown parents and cycles. Snapshot.Catalog
 // exports the effective permissions, so retain the definitions to edit inheritance.
 func NewRoles(definitions ...Definition) (*Access, error) {
+	s, err := compileRoles(definitions, 1)
+	if err != nil {
+		return nil, err
+	}
+	return newAccess(s), nil
+}
+
+// ReplaceRoles recomputes all inherited grants from a complete set of definitions.
+// The current revision remains unchanged on conflict or validation error.
+func (a *Access) ReplaceRoles(expected uint64, definitions ...Definition) error {
+	return a.replace(expected, func(revision uint64) (*Snapshot, error) { return compileRoles(definitions, revision) })
+}
+
+// compileRoles infers keys only from direct grants and resolves the graph once per edit.
+func compileRoles(definitions []Definition, revision uint64) (*Snapshot, error) {
 	if len(definitions) > maxKeys {
 		return nil, errors.New("authz: too many roles")
 	}
@@ -66,14 +81,14 @@ func NewRoles(definitions ...Definition) (*Access, error) {
 			}
 		}
 	}
-	s, err := compile(c, 1)
+	s, err := compile(c, revision)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.inherit(parents); err != nil {
 		return nil, err
 	}
-	return newAccess(s), nil
+	return s, nil
 }
 
 // inherit merges each completed parent mask before publishing the snapshot.

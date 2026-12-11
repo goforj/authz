@@ -12,43 +12,40 @@
 
 ## Quick start
 
-A viewer can read a device. Only an operator can rename it. Define both roles once at startup, then pass the signed-in member's roles to each check. The core uses only the standard library.
+An operator inherits read access from a viewer and can also rename devices. Define both roles at startup, then resolve the signed-in member's grants once per operation. The core uses only the standard library.
 
 ```sh
 go get github.com/goforj/authz@main
 ```
 
-### New · Allows
+### MustNew · Can · Inherits · CanAll · CanAny
 
 ```go
 package main
 
 import (
 	"fmt"
-	"log"
 
 	"github.com/goforj/authz"
 )
 
-// main checks two actions using the same roles.
+// main declares application roles at startup and checks one member.
 func main() {
-	access, err := authz.New(authz.Catalog{
-		Permissions: []authz.Permission{"device:read", "device:rename"},
-		Roles: map[authz.Role][]authz.Permission{
-			"viewer":   {"device:read"},
-			"operator": {"device:read", "device:rename"},
-		},
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	roles := []authz.Role{"viewer"}
-	fmt.Println("Read:", access.Allows(roles, "device:read"))
+	access := authz.MustNew(
+		authz.Role("viewer").Can("device:read"),
+		authz.Role("operator").Can("device:rename").Inherits("viewer"),
+	)
+	user := access.Grants("operator")
+	fmt.Println("Read:", user.Can("device:read"))
 	// Read: true
-	fmt.Println("Rename:", access.Allows(roles, "device:rename"))
-	// Rename: false
+	fmt.Println("Edit:", user.CanAll("device:read", "device:rename"))
+	// Edit: true
+	fmt.Println("Remove:", user.CanAny("device:delete", "device:archive"))
+	// Remove: false
 }
 ```
+
+Use `MustNew` for definitions in code. Invalid definitions panic at startup. For runtime input, [NewRoles](#newroles--all--any--not) returns an error. Use [New](#new--grants--permissions--allows--require) with an explicit list of permissions to catch misspelled grants.
 
 This library is under development. Pin the resolved commit in your module while the API evolves.
 
@@ -56,15 +53,16 @@ This library is under development. Pin the resolved commit in your module while 
 
 | Group | Functions |
 | --- | --- |
-| Grants | [New, Allows](#new--allows) |
-| Effective permissions | [Grants, Permissions, Require](#grants--permissions--require) |
-| Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) |
+| Static roles | [MustNew, Can, Inherits, CanAll, CanAny](#mustnew--can--inherits--canall--canany) |
+| Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
+| Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
+| Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
 | HTTP | [authzhttp.Require](#authzhttprequire) |
 | Shared data | [authzcache.New, PutCatalog, PutRoles](#authzcachenew--putcatalog--putroles) · [Roles, Catalog](#roles--catalog) |
 | Revisioned reads | [Grants, PutGrants](#grants--putgrants) |
 
-### Grants · Permissions · Require
+### New · Grants · Permissions · Allows · Require
 
 Combine the current member's roles once when rendering a page with several actions. The returned list is sorted, contains no duplicates and can be changed without changing the grants. Still enforce record policies on the server.
 
@@ -89,6 +87,73 @@ fmt.Println(grants.Require("rename"))
 ```
 
 If a trusted identity service already supplies individual permissions, validate them with `authz.NewGrants(keys...)`. For a single role check, continue to use `access.Allows`.
+
+### NewRoles · All · Any · Not
+
+A device owner can rename an active device. An administrator can rename another member's device in the same organization. Neither can rename an archived device or cross organizations.
+
+The [complete example](examples/composition/main.go) uses a synthetic member. In your server, resolve the verified member for the active organization. Each policy takes a context, that member and a device.
+
+```go
+access, err := authz.NewRoles(
+	authz.Role("operator").Can("rename"),
+	authz.Role("admin").Can("rename:any").Inherits("operator"),
+)
+if err != nil {
+	log.Fatal(err)
+}
+current := member{7, 1, access.Grants("operator")}
+resolve := func(context.Context) (member, bool) { return current, true }
+rename := authz.Bind(resolve, authz.All(
+	sameOrganization,
+	authz.Not(archived),
+	authz.Any(owner, administrator),
+))
+```
+
+The organization and archive checks must pass before either alternative runs. The administrator policy requires `rename:any`. The name `admin` has no built-in privileges. See [policy composition](docs/behavior.md#policy-composition) for error handling.
+
+### Deny
+
+Give an ordinary refusal an internal reason. The HTTP adapter keeps that text out of the response.
+
+```go
+func owner(_ context.Context, m member, d device) error {
+	if m.id != d.owner {
+		return authz.Deny("device belongs to another member")
+	}
+	return m.grants.Require("rename")
+}
+```
+
+### CanMany
+
+Check a list for the UI with one actor lookup. Each result matches the device at the same position. An operational failure discards the whole batch.
+
+```go
+devices := []device{
+	{owner: 7, org: 1},
+	{owner: 8, org: 1},
+	{owner: 7, org: 2},
+	{owner: 7, org: 1, archived: true},
+}
+ctx := context.Background()
+allowed, err := rename.CanMany(ctx, devices)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Operator:", allowed)
+// Operator: [true false false false]
+current.grants = access.Grants("admin")
+allowed, err = rename.CanMany(ctx, devices)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Admin:", allowed)
+// Admin: [true true false false]
+```
+
+A button can become stale. Use `rename.Require(ctx, device)` before writing.
 
 ### Snapshot · Catalog · Revision · Replace
 
@@ -120,6 +185,24 @@ fmt.Println("Conflict:", err == authz.ErrConflict)
 ```
 
 Readers already holding the old snapshot can finish their work. Acquire a fresh view for the next operation. Assignments belong to the caller, so removing a person's role requires refreshing their membership.
+
+### ReplaceRoles
+
+When roles inherit permissions, keep the role definitions. A catalog copy contains flattened grants. Use `ReplaceRoles` to rebuild the inheritance graph and remove a revoked parent grant from every child.
+
+```go
+viewer := authz.Role("viewer")
+editor := authz.Role("editor").Can("rename").Inherits(viewer)
+access := authz.MustNew(viewer.Can("read", "export"), editor)
+before := access.Snapshot()
+fmt.Println("Before:", before.Grants("editor").Permissions())
+// Before: [export read rename]
+if err := access.ReplaceRoles(before.Revision(), viewer.Can("read"), editor); err != nil {
+	log.Fatal(err)
+}
+fmt.Println("After:", access.Grants("editor").Permissions())
+// After: [read rename]
+```
 
 ### Bind · Can · Require · Refused
 
@@ -296,14 +379,16 @@ A delayed write to the old revision cannot restore the grant at the current revi
 
 Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite example needs a C compiler and cgo.
 
+- [`composition`](examples/composition/main.go) checks an owner and a scoped administrator against the same devices. Run `go -C examples/composition run .`
 - [`editor`](examples/editor/main.go) revokes a grant and detects a stale edit. Run `go -C examples/editor run .`
 - [`grants`](examples/grants/main.go) combines two roles for one member and lists effective permissions. Run `go -C examples/grants run .`
+- [`inheritance`](examples/inheritance/main.go) revokes an inherited grant while preserving a direct permission. Run `go -C examples/inheritance run .`
 - [`administration`](examples/integrations/administration/main.go) edits roles and membership with an audit trail in SQLite. Run `go -C examples/integrations/administration run .`
 - [`casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy. Run `go -C examples/integrations/casbin run .`
 - [`distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis. Run `go -C examples/integrations/distributed run .`
 - [`identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal. Run `go -C examples/integrations/identity run .`
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation. Run `go -C examples/policy run .`
-- [`quickstart`](examples/quickstart/main.go) checks a member's roles against application-defined permissions. Run `go -C examples/quickstart run .`
+- [`quickstart`](examples/quickstart/main.go) checks a member's inherited permissions. Run `go -C examples/quickstart run .`
 - [`web`](examples/web/main.go) exercises a protected HTTP handler without opening a port. Run `go -C examples/web run .`
 
 ## Development

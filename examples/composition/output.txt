@@ -1,0 +1,2 @@
+Operator: [true false false false]
+Admin: [true true false false]

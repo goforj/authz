@@ -12,15 +12,17 @@
 
 ## Quick start
 
-A viewer can read a device. Only an operator can rename it. Define both roles once at startup, then pass the signed-in member's roles to each check. The core uses only the standard library.
+An operator inherits read access from a viewer and can also rename devices. Define both roles at startup, then resolve the signed-in member's grants once per operation. The core uses only the standard library.
 
 ```sh
 go get github.com/goforj/authz@main
 ```
 
-### New · Allows
+### MustNew · Can · Inherits · CanAll · CanAny
 
 {{quickstart}}
+
+Use `MustNew` for definitions in code. Invalid definitions panic at startup. For runtime input, [NewRoles](#newroles--all--any--not) returns an error. Use [New](#new--grants--permissions--allows--require) with an explicit list of permissions to catch misspelled grants.
 
 This library is under development. Pin the resolved commit in your module while the API evolves.
 
@@ -28,21 +30,46 @@ This library is under development. Pin the resolved commit in your module while 
 
 | Group | Functions |
 | --- | --- |
-| Grants | [New, Allows](#new--allows) |
-| Effective permissions | [Grants, Permissions, Require](#grants--permissions--require) |
-| Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) |
+| Static roles | [MustNew, Can, Inherits, CanAll, CanAny](#mustnew--can--inherits--canall--canany) |
+| Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
+| Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
+| Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
 | HTTP | [authzhttp.Require](#authzhttprequire) |
 | Shared data | [authzcache.New, PutCatalog, PutRoles](#authzcachenew--putcatalog--putroles) · [Roles, Catalog](#roles--catalog) |
 | Revisioned reads | [Grants, PutGrants](#grants--putgrants) |
 
-### Grants · Permissions · Require
+### New · Grants · Permissions · Allows · Require
 
 Combine the current member's roles once when rendering a page with several actions. The returned list is sorted, contains no duplicates and can be changed without changing the grants. Still enforce record policies on the server.
 
 {{grants}}
 
 If a trusted identity service already supplies individual permissions, validate them with `authz.NewGrants(keys...)`. For a single role check, continue to use `access.Allows`.
+
+### NewRoles · All · Any · Not
+
+A device owner can rename an active device. An administrator can rename another member's device in the same organization. Neither can rename an archived device or cross organizations.
+
+The [complete example](examples/composition/main.go) uses a synthetic member. In your server, resolve the verified member for the active organization. Each policy takes a context, that member and a device.
+
+{{composition}}
+
+The organization and archive checks must pass before either alternative runs. The administrator policy requires `rename:any`. The name `admin` has no built-in privileges. See [policy composition](docs/behavior.md#policy-composition) for error handling.
+
+### Deny
+
+Give an ordinary refusal an internal reason. The HTTP adapter keeps that text out of the response.
+
+{{owner}}
+
+### CanMany
+
+Check a list for the UI with one actor lookup. Each result matches the device at the same position. An operational failure discards the whole batch.
+
+{{batch}}
+
+A button can become stale. Use `rename.Require(ctx, device)` before writing.
 
 ### Snapshot · Catalog · Revision · Replace
 
@@ -51,6 +78,12 @@ Read a snapshot to keep several checks on the same revision. Publish a complete 
 {{editor}}
 
 Readers already holding the old snapshot can finish their work. Acquire a fresh view for the next operation. Assignments belong to the caller, so removing a person's role requires refreshing their membership.
+
+### ReplaceRoles
+
+When roles inherit permissions, keep the role definitions. A catalog copy contains flattened grants. Use `ReplaceRoles` to rebuild the inheritance graph and remove a revoked parent grant from every child.
+
+{{inheritance}}
 
 ### Bind · Can · Require · Refused
 

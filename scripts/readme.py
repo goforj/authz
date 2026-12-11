@@ -17,6 +17,12 @@ for file in sorted(examples.rglob("main.go")):
     body = source.split("func main() {\n")[1].split("\n}")[0]
     if name == "quickstart":
         body = source[source.index("package main"):]
+    if name == "composition":
+        setup, targets = body.split("\n\tdevices := ", 1)
+        owner = source[source.index("func owner("):].strip()
+        text = text.replace("{{owner}}", "```go\n" + owner + "\n```")
+        text = text.replace("{{batch}}", "```go\n" + textwrap.dedent("\tdevices := " + targets) + "\n```")
+        body = setup
     if name == "web":
         body = body.split("\n\tr := httptest")[0]
     if name == "policy":

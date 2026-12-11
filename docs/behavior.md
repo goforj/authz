@@ -16,13 +16,33 @@ The resolver reads a verified actor. Missing identity skips the policy. A cancel
 
 Authenticate before applying HTTP middleware. Check the loaded record in the service. Use the same missing-record response for concealed and absent resources. Apply visibility filters before counts, pagination and exports. A worker executing on behalf of a user must resolve their current membership and load the current record. For concurrent edits, check the owner or version again in the write condition.
 
+## Policy composition
+
+Compose typed functions before calling `Bind`. Each function receives the same verified actor and target and returns an error or nil. Checks run in the order you supply them.
+
+| Function | Success | Ordinary denial | Hidden, unauthenticated or operational error |
+| --- | --- | --- | --- |
+| All | Continue until all checks pass | Stop and return the denial | Stop and return the error |
+| Any | Stop and permit | Try the next policy, returning the first denial if none permit | Stop and return the error |
+| Not | Return ErrDenied | Permit | Return the error unchanged |
+
+An ordinary denial is `ErrDenied`, `Deny(reason)` or a single-error wrapper around either. Joined errors always stop evaluation. Use `Not` only for a predicate whose negative answer should grant access. Keep required tenant checks outside alternatives. A successful alternative skips every later check. Passing no checks to `Any` or `All`, or passing a nil policy, panics during construction.
+
+`Rule.CanMany` resolves the actor once for a nonempty slice. It runs the policy on each target sequentially. A missing actor produces all false results. A policy failure returns a nil slice and the error. An empty slice skips resolution. The batch does not open a transaction or freeze external data. Resolve a single grant set for the actor if you need consistent permissions throughout the batch.
+
 ## Role definitions
 
 Keys are case-sensitive UTF-8 strings of 1 to 256 bytes without control characters or surrounding whitespace. Permission definitions must be unique. Reject duplicate role IDs before converting imported definitions to a Go map. The compiler rejects undeclared grants. Repeated grants have no additional effect.
 
 A catalog supports up to 16,384 permissions and 16,384 roles. Each role uses one bit per permission rounded up to a whole 64-bit word. A very sparse catalog still pays for each word. Keep stable IDs separate from labels in your editor. Do not recycle a deleted role ID while assignments can still refer to it.
 
-Each role contributes its grants. Unknown permissions always fail. Unknown roles add nothing. There is no implicit administrator, inheritance or pattern matching. The [Casbin example](../examples/integrations/casbin/main.go) shows how to call an existing enforcer when you need different semantics.
+Each role contributes its grants. Unknown permissions always fail. Unknown roles add nothing. There is no implicit administrator or pattern matching. The [Casbin example](../examples/integrations/casbin/main.go) shows how to call an existing enforcer when you need different semantics.
+
+### Inheritance and edits
+
+`NewRoles` infers the available permissions from direct grants. A child can inherit several parents in any declaration order. An inherited permission is granted once, even through multiple paths. Duplicate role declarations, missing parents and cycles are errors. Use an explicit `Catalog` with `New` when you need a separate list of allowed keys. Both `CanAny` and `CanAll` reject an empty request. Unknown keys never satisfy a check.
+
+Inheritance is resolved at construction. `Snapshot.Catalog` returns **flattened grants**. Editing a parent in that copy will leave the child's existing grants intact. Retain your role definitions. Publish a complete replacement with `ReplaceRoles` using the editor's expected revision. This recomputes inherited permissions before the new snapshot becomes visible. Apply the same rule when storing a flattened catalog in a shared cache. Refresh previously resolved grants after edits.
 
 ## Local edits
 

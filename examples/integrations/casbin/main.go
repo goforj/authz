@@ -4,10 +4,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
+
 	"github.com/casbin/casbin/v2"
 	"github.com/casbin/casbin/v2/model"
 	"github.com/goforj/authz"
-	"log"
 )
 
 const definition = `[request_definition]

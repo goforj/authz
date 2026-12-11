@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 250" width="300" height="250" role="img" aria-labelledby="title">
+<title id="title">authz, a blue gopher holding a checked shield</title>
+<defs>
+ <linearGradient id="fur" x2="0" y2="1"><stop stop-color="#a4dbff"/><stop offset="1" stop-color="#58b4f6"/></linearGradient>
+ <linearGradient id="shield" x2=".4" y2="1"><stop stop-color="#418bff"/><stop offset="1" stop-color="#1944cb"/></linearGradient>
+ <path id="body" d="M55 56C28 43 48 11 72 26Q110 2 151 19C173 -2 202 22 186 44Q201 60 193 90L185 143Q178 185 114 185Q43 184 49 126L55 96Q48 76 55 56Z"/>
+ <path id="badge" d="M207 61Q224 78 266 83Q266 158 206 183Q146 158 146 83Q184 78 207 61Z"/>
+ <g id="label" font-family="Arial Rounded MT Bold,Arial,sans-serif" font-weight="900" font-size="70" text-anchor="middle" letter-spacing="-3"><text x="150" y="222">authz</text></g>
+</defs>
+<g stroke-linejoin="round" stroke-linecap="round" stroke="#081933" stroke-width="5">
+<g stroke="white" stroke-width="17"><use href="#body"/><use href="#badge"/></g>
+<use href="#body" fill="url(#fur)"/>
+<path d="M55 39l5 2m115 -13l-4 4" stroke-width="8"/>
+<ellipse cx="99" cy="64" rx="28" ry="29" fill="white"/>
+<ellipse cx="156" cy="56" rx="26" ry="28" fill="white"/>
+<g stroke="none" fill="#081933"><circle cx="110" cy="65" r="11"/><circle cx="166" cy="57" r="11"/></g>
+<g stroke="none" fill="white"><circle cx="113" cy="62" r="4"/><circle cx="169" cy="54" r="4"/></g>
+<rect x="125" y="88" width="14" height="19" rx="5" fill="white" stroke-width="3"/>
+<path d="M112 87Q129 63 146 84Q152 98 131 94Q108 102 112 87Z" fill="#ffe5bf" stroke-width="3"/>
+<ellipse cx="129" cy="79" rx="10" ry="6" fill="#081933"/>
+<use href="#badge" fill="url(#shield)"/>
+<path d="M207 75Q224 88 254 93Q250 142 207 170Q165 146 158 93Q190 88 207 75Z" fill="none" stroke="#9dddff" stroke-width="3"/>
+<path d="M182 118L200 136L233 101" fill="none" stroke-width="13" stroke="white"/>
+<path d="M83 121Q100 143 135 119L140 139Q101 168 78 142" fill="#87ceff"/>
+<path d="M132 120C140 103 159 106 164 118C167 134 145 145 136 138Q130 132 132 120Z" fill="#ffe5bf"/>
+<g fill="white"><use href="#label" stroke="white" stroke-width="27"/><use href="#label" stroke-width="17"/><use href="#label" stroke="none"/></g>
+</g></svg>

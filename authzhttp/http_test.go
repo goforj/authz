@@ -16,7 +16,7 @@ func TestMiddleware(t *testing.T) {
 	if Status(nil) != 200 {
 		t.Fatal("success")
 	}
-	for err, want := range map[error]int{nil: 204, authz.ErrUnauthenticated: 401, authz.ErrDenied: 403, authz.ErrHidden: 404, errors.New("private"): 500, errors.Join(authz.ErrDenied, errors.New("private")): 500} {
+	for err, want := range map[error]int{nil: 204, authz.ErrUnauthenticated: 401, authz.ErrDenied: 403, authz.Deny("private"): 403, authz.ErrHidden: 404, errors.New("private"): 500, errors.Join(authz.ErrDenied, errors.New("private")): 500} {
 		rule := authz.Bind(func(context.Context) (int, bool) { return 1, true }, func(context.Context, int, *http.Request) error { return err })
 		w := httptest.NewRecorder()
 		called := false

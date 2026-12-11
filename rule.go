@@ -18,6 +18,7 @@ var ErrHidden = errors.New("authz: target not found")
 // Its callbacks must be safe for concurrent use when the rule is shared.
 type Rule[T any] struct {
 	check func(context.Context, T) error
+	batch func(context.Context, []T) ([]bool, error)
 }
 
 // Bind adapts a verified identity lookup and a policy method into a reusable rule.
@@ -26,13 +27,32 @@ func Bind[A, T any](resolve func(context.Context) (A, bool), policy func(context
 	if resolve == nil || policy == nil {
 		panic("authz: Bind requires a resolver and policy")
 	}
-	return Rule[T]{check: func(ctx context.Context, t T) error {
+	batch := func(ctx context.Context, targets []T) ([]bool, error) {
+		results := make([]bool, len(targets))
+		actor, ok := resolve(ctx)
+		if !ok {
+			return results, nil
+		}
+		for i, t := range targets {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			err := policy(ctx, actor, t)
+			if err != nil && !Refused(err) {
+				return nil, err
+			}
+			results[i] = err == nil
+		}
+		return results, nil
+	}
+	check := func(ctx context.Context, t T) error {
 		actor, ok := resolve(ctx)
 		if !ok {
 			return ErrUnauthenticated
 		}
 		return policy(ctx, actor, t)
-	}}
+	}
+	return Rule[T]{check: check, batch: batch}
 }
 
 // Require returns nil only on success. Preserve the returned error for enforcement.
@@ -57,12 +77,31 @@ func (r Rule[T]) Can(ctx context.Context, target T) (bool, error) {
 
 // Refused reports whether err wraps a refusal through a single chain.
 // Joined errors are failures so a refusal cannot mask an outage.
-func Refused(err error) bool {
+func Refused(err error) bool { return refusal(err) != nil }
+
+// refusal follows only single-error chains. errors.Is alone would also
+// match an ordinary denial joined with a database failure.
+func refusal(err error) error {
 	for ; err != nil; err = errors.Unwrap(err) {
 		switch err {
 		case ErrDenied, ErrHidden, ErrUnauthenticated:
-			return true
+			return err
 		}
 	}
-	return false
+	return nil
+}
+
+// CanMany evaluates targets in order with one actor lookup. Refusals map to
+// false. An operational error discards all results. An empty batch skips lookup.
+func (r Rule[T]) CanMany(ctx context.Context, targets []T) ([]bool, error) {
+	if r.batch == nil {
+		return nil, errors.New("authz: uninitialized rule")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	return r.batch(ctx, targets)
 }

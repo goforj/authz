@@ -53,9 +53,14 @@ func New(c Catalog) (*Access, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newAccess(s), nil
+}
+
+// newAccess publishes a fully compiled snapshot only after all validation succeeds.
+func newAccess(s *Snapshot) *Access {
 	a := new(Access)
 	a.current.Store(s)
-	return a, nil
+	return a
 }
 
 // Snapshot returns a consistent view even while another goroutine replaces grants.

@@ -85,3 +85,30 @@ func (s Snapshot) Catalog() Catalog {
 	}
 	return c
 }
+
+// Grants resolves a member's roles against a single current revision.
+func (a *Access) Grants(roles ...Role) Grants { return a.Snapshot().Grants(roles...) }
+
+// Can reports whether p is granted, just like Allows.
+func (g Grants) Can(p Permission) bool { return g.Allows(p) }
+
+// CanAny reports whether at least one of the requested permissions is granted.
+// An empty request returns false.
+func (g Grants) CanAny(keys ...Permission) bool {
+	for _, key := range keys {
+		if g.Can(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// CanAll requires a nonempty list and a grant for every requested permission.
+func (g Grants) CanAll(keys ...Permission) bool {
+	for _, key := range keys {
+		if !g.Can(key) {
+			return false
+		}
+	}
+	return len(keys) > 0
+}

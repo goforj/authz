@@ -62,7 +62,7 @@ func (d *Directory) PutRoles(ctx context.Context, scope, subject string, roles [
 	if !validRoles(roles) {
 		return errors.New("authzcache: invalid roles")
 	}
-	return d.put(ctx, scope, subject, roles)
+	return d.put(ctx, scope, subject, "", roles)
 }
 
 // validRoles bounds decoded membership before it reaches application code.
@@ -81,7 +81,7 @@ func validRoles(roles []authz.Role) bool {
 // Roles resolves membership in a single read. Do not reuse the result across requests.
 func (d *Directory) Roles(ctx context.Context, scope, subject string) ([]authz.Role, error) {
 	var roles []authz.Role
-	if err := d.get(ctx, scope, subject, &roles); err != nil {
+	if err := d.get(ctx, scope, subject, "", &roles); err != nil {
 		return nil, err
 	}
 	if !validRoles(roles) {
@@ -96,6 +96,9 @@ func (d *Directory) Forget(ctx context.Context, scope, subject string) error {
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return d.store.Delete(ctx, k)
 }
 
@@ -104,14 +107,14 @@ func (d *Directory) PutCatalog(ctx context.Context, scope string, c authz.Catalo
 	if _, err := authz.New(c); err != nil {
 		return err
 	}
-	return d.put(ctx, scope, "catalog", c)
+	return d.put(ctx, scope, "catalog", ":catalog", c)
 }
 
 // Catalog reads and compiles the current catalog once for a batch of checks.
 // For static definitions, keep an authz.Access in the application instead.
 func (d *Directory) Catalog(ctx context.Context, scope string) (*authz.Snapshot, error) {
 	var c authz.Catalog
-	if err := d.get(ctx, scope, "catalog", &c); err != nil {
+	if err := d.get(ctx, scope, "catalog", ":catalog", &c); err != nil {
 		return nil, err
 	}
 	a, err := authz.New(c)
@@ -122,17 +125,44 @@ func (d *Directory) Catalog(ctx context.Context, scope string) (*authz.Snapshot,
 	return &snapshot, nil
 }
 
+// PutGrants stores effective permissions for one subject at an authoritative revision.
+// Change the revision whenever a relevant assignment or definition changes. Never
+// reuse a revision for different grants or accept it from an untrusted client.
+func (d *Directory) PutGrants(ctx context.Context, scope, subject string, revision uint64, grants authz.Grants) error {
+	if revision == 0 {
+		return errRevision
+	}
+	return d.put(ctx, scope, subject, fmt.Sprintf(":grants:%d", revision), grants.Permissions())
+}
+
+// Grants reads exactly one revision and never falls back to an older entry.
+// Supply the current version from the same authority that owns membership.
+// A cached empty set is a successful read. A missing version returns ErrMiss.
+func (d *Directory) Grants(ctx context.Context, scope, subject string, revision uint64) (authz.Grants, error) {
+	if revision == 0 {
+		return authz.Grants{}, errRevision
+	}
+	var keys []authz.Permission
+	if err := d.get(ctx, scope, subject, fmt.Sprintf(":grants:%d", revision), &keys); err != nil {
+		return authz.Grants{}, err
+	}
+	return authz.NewGrants(keys...)
+}
+
+var errRevision = errors.New("authzcache: revision must be positive")
+
 const maxBytes = 4 << 20
 
 // put uses separate key spaces for catalogs and assignments, even for a member named catalog.
-func (d *Directory) put(ctx context.Context, scope, subject string, value any) error {
+func (d *Directory) put(ctx context.Context, scope, subject, suffix string, value any) error {
 	k, err := d.key(scope, subject)
 	if err != nil {
 		return err
 	}
-	if _, ok := value.(authz.Catalog); ok {
-		k += ":catalog"
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	k += suffix
 	data, err := json.Marshal(value)
 	if err != nil || len(data) > maxBytes {
 		return errors.New("authzcache: cannot encode entry within 4 MiB")
@@ -141,14 +171,15 @@ func (d *Directory) put(ctx context.Context, scope, subject string, value any) e
 }
 
 // get accepts only canonical values produced by put, rejecting ambiguous object keys.
-func (d *Directory) get(ctx context.Context, scope, subject string, target any) error {
+func (d *Directory) get(ctx context.Context, scope, subject, suffix string, target any) error {
 	k, err := d.key(scope, subject)
 	if err != nil {
 		return err
 	}
-	if _, ok := target.(*authz.Catalog); ok {
-		k += ":catalog"
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	k += suffix
 	data, ok, err := d.store.Get(ctx, k)
 	if err != nil {
 		return err

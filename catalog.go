@@ -5,6 +5,7 @@ package authz
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,8 @@ type Permission string
 
 // Role identifies a group of permissions within one catalog.
 type Role string
+
+const maxKeys = 16384
 
 // Catalog defines the available permissions and the grants of each role.
 // Do not mutate it during construction or replacement. Readers retain no input slices.
@@ -39,6 +42,7 @@ type Access struct {
 // Acquire a new snapshot for each operation that must observe revocations.
 type Snapshot struct {
 	revision uint64
+	keys     []Permission
 	index    map[Permission]int
 	masks    map[Role][]uint64
 }
@@ -105,10 +109,10 @@ func validKey(k string) bool {
 
 // compile bounds dense storage before allocating masks. Bit positions never cross revisions.
 func compile(c Catalog, revision uint64) (*Snapshot, error) {
-	if len(c.Permissions) > 16384 || len(c.Roles) > 16384 {
+	if len(c.Permissions) > maxKeys || len(c.Roles) > maxKeys {
 		return nil, errors.New("authz: catalog exceeds 16384 permissions or roles")
 	}
-	s := &Snapshot{revision: revision, index: make(map[Permission]int, len(c.Permissions)), masks: make(map[Role][]uint64, len(c.Roles))}
+	s := &Snapshot{revision: revision, keys: slices.Clone(c.Permissions), index: make(map[Permission]int, len(c.Permissions)), masks: make(map[Role][]uint64, len(c.Roles))}
 	for i, p := range c.Permissions {
 		if !validKey(string(p)) {
 			return nil, fmt.Errorf("authz: invalid permission at index %d", i)

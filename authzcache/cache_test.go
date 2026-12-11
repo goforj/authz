@@ -110,3 +110,73 @@ func TestInvalid(t *testing.T) {
 		t.Fatal("corrupt catalog")
 	}
 }
+
+// TestRevisionIsolation simulates a delayed cache fill after a committed revocation.
+func TestRevisionIsolation(t *testing.T) {
+	ctx := context.Background()
+	store := memory{}
+	d, _ := New(store, "app", time.Minute)
+	before, _ := authz.NewGrants("read")
+	if err := d.PutGrants(ctx, "north", "alice", 2, authz.Grants{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutGrants(ctx, "north", "alice", 1, before); err != nil {
+		t.Fatal(err)
+	}
+	g, err := d.Grants(ctx, "north", "alice", 2)
+	if err != nil || g.Allows("read") {
+		t.Fatal("stale read", err)
+	}
+	g, err = d.Grants(ctx, "north", "alice", 1)
+	if err != nil || !g.Allows("read") {
+		t.Fatal("lost revision", err)
+	}
+	for _, miss := range []struct {
+		scope, user string
+		version     uint64
+	}{{"north", "alice", 3}, {"south", "alice", 1}, {"north", "bob", 1}} {
+		g, err = d.Grants(ctx, miss.scope, miss.user, miss.version)
+		if err != ErrMiss || g.Allows("read") {
+			t.Fatal(miss, err)
+		}
+	}
+	if _, err := d.Grants(ctx, "north", "alice", 0); err != errRevision {
+		t.Fatal(err)
+	}
+	if err := d.PutGrants(ctx, "north", "alice", 0, before); err != errRevision {
+		t.Fatal(err)
+	}
+}
+
+// TestCanceled prevents a store that ignores cancellation from changing assignments.
+func TestCanceled(t *testing.T) {
+	m := memory{}
+	d, _ := New(m, "app", time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := d.PutRoles(ctx, "scope", "alice", nil); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if err := d.Forget(ctx, "scope", "alice"); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if len(m) != 0 {
+		t.Fatal("store mutated")
+	}
+}
+
+type unavailable struct{ memory }
+
+// Get models a transport failure even if a driver returns bytes with the error.
+func (unavailable) Get(context.Context, string) ([]byte, bool, error) {
+	return []byte(`["admin"]`), true, context.DeadlineExceeded
+}
+
+// TestUnavailable distinguishes a failed lookup from a miss or a denial.
+func TestUnavailable(t *testing.T) {
+	d, _ := New(unavailable{}, "app", time.Minute)
+	grants, err := d.Grants(context.Background(), "north", "alice", 1)
+	if err != context.DeadlineExceeded || grants.Allows("admin") {
+		t.Fatal("masked failure", err)
+	}
+}

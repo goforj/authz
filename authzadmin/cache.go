@@ -2,7 +2,6 @@ package authzadmin
 
 import (
 	"context"
-	"errors"
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
@@ -10,7 +9,8 @@ import (
 
 // CachedGrants reads the authoritative scope revision before consulting the
 // directory. Give each database a distinct namespace and rotate it on restore.
-// Failures propagate without falling back to an older revision.
+// Only an exact authzcache.ErrMiss triggers a fill. Wrapped or joined failures
+// propagate without falling back to an older revision.
 func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
 	if !valid(scope) || !valid(subject) {
 		return authz.Grants{}, ErrInvalid
@@ -20,7 +20,7 @@ func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Director
 		return authz.Grants{}, err
 	}
 	grants, err := directory.Grants(ctx, scope, subject, rev)
-	if !errors.Is(err, authzcache.ErrMiss) {
+	if err != authzcache.ErrMiss {
 		return grants, err
 	}
 	key := fillKey{directory, scope, subject, rev}
@@ -57,10 +57,10 @@ type fill struct {
 func (s *Store) fill(ctx context.Context, key fillKey) (authz.Grants, error) {
 	directory, scope, subject, rev := key.directory, key.scope, key.subject, key.revision
 	grants, err := directory.Grants(ctx, scope, subject, rev)
-	if !errors.Is(err, authzcache.ErrMiss) {
+	if err != authzcache.ErrMiss {
 		return grants, err
 	}
-	view, err := s.read(ctx, scope, rev, subject)
+	view, err := s.read(ctx, scope, rev, membership{subject: subject})
 	if err != nil {
 		return authz.Grants{}, err
 	}
@@ -83,7 +83,7 @@ func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants
 	if !valid(subject) {
 		return authz.Grants{}, ErrInvalid
 	}
-	v, err := s.read(ctx, scope, 0, subject)
+	v, err := s.read(ctx, scope, 0, membership{subject: subject})
 	if err != nil {
 		return authz.Grants{}, err
 	}

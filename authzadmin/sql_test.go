@@ -43,7 +43,14 @@ func (s *script) Begin() (driver.Tx, error) {
 }
 
 // Commit records the transaction boundary.
-func (s *script) Commit() error { s.commits++; return nil }
+func (s *script) Commit() error {
+	s.commits++
+	if s.fail == "commit" {
+		s.head++
+		return outage
+	}
+	return nil
+}
 
 // Rollback counts discarded edits.
 func (s *script) Rollback() error { s.rollbacks++; return nil }
@@ -137,7 +144,7 @@ func TestSQL(t *testing.T) {
 		if strings.Contains(d.bind("?,?,?,?,?"), "$5") != (dialect == Postgres) {
 			t.Fatal("binding")
 		}
-		n, rec, err := d.load(ctx, "north", 0, "alice")
+		n, rec, err := d.load(ctx, "north", 0, membership{subject: "alice"})
 		if err != nil || n != 1 || rec.Roles["editor"].Grants[0] != "read" || rec.Roles["editor"].Parents[0] != "viewer" || rec.Members["alice"][0] != "editor" {
 			t.Fatal(rec, err)
 		}
@@ -217,5 +224,51 @@ func TestBackfill(t *testing.T) {
 	fake.legacy = []driver.Value{"north", int64(2), []byte(good)}
 	if err := s.Migrate(ctx); err != nil || fake.commits != 1 {
 		t.Fatal(err, fake.commits)
+	}
+}
+
+// TestGraphOnlyRead ensures catalog changes can skip assignment rows while
+// deletion and public views still consult them before returning a result.
+func TestGraphOnlyRead(t *testing.T) {
+	ctx := context.Background()
+	fake := &script{actor: "pat", head: 1, fail: "FROM authz_subject_roles"}
+	db := sql.OpenDB(fake)
+	defer db.Close()
+	store, err := NewSQL(db, SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := store.backend.(*database)
+	if _, rec, err := d.load(ctx, "north", 0, membership{}); err != nil || len(rec.Roles) == 0 || len(rec.Members) != 0 {
+		t.Fatal(rec, err)
+	}
+	if err := store.Scope("north").As("pat").DeleteRole(ctx, "editor"); err != outage {
+		t.Fatal(err)
+	}
+	if _, err = store.Read(ctx, "north"); err != outage {
+		t.Fatal(err)
+	}
+	if _, err = store.At(ctx, "north", 1); err != outage {
+		t.Fatal(err)
+	}
+}
+
+// TestCommitFailure keeps an ambiguous acknowledgement distinct from a lost revision race.
+func TestCommitFailure(t *testing.T) {
+	fake := &script{fail: "commit"}
+	db := sql.OpenDB(fake)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	store, err := NewSQL(db, SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err = store.Apply(ctx, "north", "pat", 0, Create("viewer")); err != outage || fake.head != 1 {
+		t.Fatal("commit", err)
+	}
+	fake.fail = "INSERT INTO authz_revisions"
+	if err = store.backend.append(ctx, "north", 1, record{}, record{}); err != authz.ErrConflict {
+		t.Fatal("claim", err)
 	}
 }

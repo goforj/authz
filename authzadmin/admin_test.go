@@ -193,3 +193,38 @@ func TestCachedGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// failingLookup simulates an adapter joining a backend failure with a miss.
+type failingLookup struct {
+	testCache
+	calls, failAt int
+}
+
+// Get injects a failure on either the first lookup or the fill's recheck.
+func (c *failingLookup) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	c.calls++
+	if c.calls == c.failAt {
+		return nil, false, errors.Join(authzcache.ErrMiss, outage)
+	}
+	return c.testCache.Get(ctx, key)
+}
+
+// TestCacheFailure verifies a simultaneous miss and failure cannot publish a grant.
+func TestCacheFailure(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemory()
+	if _, err := store.Apply(ctx, "org", "pat", 0, Create("r", "read"), Assign("alice", "r")); err != nil {
+		t.Fatal(err)
+	}
+	for _, failAt := range []int{1, 2} {
+		c := &failingLookup{testCache: testCache{data: map[string][]byte{}}, failAt: failAt}
+		d, err := authzcache.New(c, "test", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := store.CachedGrants(ctx, d, "org", "alice")
+		if !errors.Is(err, outage) || g.Can("read") || len(c.data) > 0 {
+			t.Errorf("lookup %d returned %v, %v", failAt, g, err)
+		}
+	}
+}

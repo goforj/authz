@@ -29,11 +29,11 @@ type Editor struct {
 func (s Scope) As(actor string) Editor { return Editor{s, actor} }
 
 // edit obtains an expected revision without retrying conflicts.
-func (e Editor) edit(ctx context.Context, subject string, c Change) error {
-	if !valid(e.actor) || (subject != "" && !valid(subject)) {
+func (e Editor) edit(ctx context.Context, members membership, c Change) error {
+	if !valid(e.actor) || (members.subject != "" && !valid(members.subject)) {
 		return ErrInvalid
 	}
-	old, err := e.scope.store.read(ctx, e.scope.key, 0, subject)
+	old, err := e.scope.store.read(ctx, e.scope.key, 0, members)
 	if err != nil {
 		return err
 	}
@@ -43,40 +43,40 @@ func (e Editor) edit(ctx context.Context, subject string, c Change) error {
 
 // CreateRole creates a role with optional direct permissions.
 func (e Editor) CreateRole(ctx context.Context, role authz.Role, keys ...authz.Permission) error {
-	return e.edit(ctx, "", Create(role, keys...))
+	return e.edit(ctx, membership{}, Create(role, keys...))
 }
 
 // DeleteRole deletes an unreferenced role.
 func (e Editor) DeleteRole(ctx context.Context, role authz.Role) error {
-	return e.edit(ctx, "", Delete(role))
+	return e.edit(ctx, membership{all: true}, Delete(role))
 }
 
 // Grant adds direct permissions.
 func (e Editor) Grant(ctx context.Context, role authz.Role, keys ...authz.Permission) error {
-	return e.edit(ctx, "", Grant(role, keys...))
+	return e.edit(ctx, membership{}, Grant(role, keys...))
 }
 
 // Revoke removes direct permissions.
 func (e Editor) Revoke(ctx context.Context, role authz.Role, keys ...authz.Permission) error {
-	return e.edit(ctx, "", Revoke(role, keys...))
+	return e.edit(ctx, membership{}, Revoke(role, keys...))
 }
 
 // Assign adds roles to a member.
 func (e Editor) Assign(ctx context.Context, subject string, roles ...authz.Role) error {
-	return e.edit(ctx, subject, Assign(subject, roles...))
+	return e.edit(ctx, membership{subject: subject}, Assign(subject, roles...))
 }
 
 // Remove removes roles from a member.
 func (e Editor) Remove(ctx context.Context, subject string, roles ...authz.Role) error {
-	return e.edit(ctx, subject, Remove(subject, roles...))
+	return e.edit(ctx, membership{subject: subject}, Remove(subject, roles...))
 }
 
 // Inherit adds parent roles.
 func (e Editor) Inherit(ctx context.Context, child authz.Role, parents ...authz.Role) error {
-	return e.edit(ctx, "", Inherit(child, parents...))
+	return e.edit(ctx, membership{}, Inherit(child, parents...))
 }
 
 // Detach removes parent roles.
 func (e Editor) Detach(ctx context.Context, child authz.Role, parents ...authz.Role) error {
-	return e.edit(ctx, "", Detach(child, parents...))
+	return e.edit(ctx, membership{}, Detach(child, parents...))
 }

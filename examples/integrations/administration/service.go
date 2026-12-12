@@ -56,7 +56,7 @@ func (s service) resolve(ctx context.Context, org, subject string) (authz.Grants
 		return authz.Grants{}, err
 	}
 	grants, err := s.directory.Grants(ctx, org, subject, rev)
-	if !errors.Is(err, authzcache.ErrMiss) {
+	if err != authzcache.ErrMiss {
 		return grants, err
 	}
 	var data []byte

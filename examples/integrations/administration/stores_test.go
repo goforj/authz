@@ -202,6 +202,9 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 	}
 	north := store.Scope("north")
 	editor := north.As("alex")
+	if err = editor.DeleteRole(ctx, "viewer"); err != authzadmin.ErrInUse {
+		t.Fatal("assigned role deletion", err)
+	}
 	if err = editor.Remove(ctx, "alice", "viewer"); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +219,7 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 		t.Fatal(err)
 	}
 	v, err := north.Read(ctx)
-	if err != nil || v.Revision() != 5 || v.Allows("bob", "read") || v.Actor() != "alex" {
+	if err != nil || v.Revision() != 5 || !slices.Equal(v.Subjects(), []string{"alice", "bob"}) || v.Allows("bob", "read") || v.Actor() != "alex" {
 		t.Fatal(v, err)
 	}
 	for table, want := range map[string]int{"audit_log": 5, "roles": 1, "subject_roles": 3, "role_permissions": 1, "permissions": 1} {

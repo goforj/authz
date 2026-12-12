@@ -12,7 +12,7 @@ Use `Store.Apply` when several changes must succeed together or a permission che
 
 1. Resolve the actor and organization from trusted application data. Call `store.Read(ctx, scope)`. A new scope starts empty at revision zero. Reserve the first edit for trusted provisioning code.
 2. Check the editor's authority against this view. Check the target member, allowed permission keys and the grants an editor may delegate, including through inheritance. Restrict edits to privileged roles and self-assignment. The actor passed to `Apply` records attribution only.
-3. Pass the checked view's `Revision()` to `Apply` with the ordered changes. If you display an edit form, reject a stale form revision before applying it. On `authz.ErrConflict`, reload and repeat authorization. On a connection error, check whether the edit committed before retrying.
+3. Pass the checked view's `Revision()` to `Apply` with the ordered changes. If you display an edit form, reject a stale form revision before applying it. On `authz.ErrConflict`, reload and repeat authorization. If the connection fails during commit, the database may already have saved the edit. Inspect the attempted revision with `At` and compare the actor and resulting state before deciding whether to retry.
 
 [Run the memory example](../examples/management/main.go) with `go -C examples/management run .`.
 
@@ -66,7 +66,17 @@ One SQL transaction claims the next revision, appends audit metadata and changes
 
 Use `At(ctx, scope, revision)` to inspect history and compare adjacent views. Order edits by revision because writer clocks can differ. Restrict access to history and use current data for live authorization. Database administrators can modify records.
 
-History has no automatic cleanup. Memory stores keep complete snapshots with a 4 MiB encoded limit per revision. SQL stores keep incremental history. `Read` and `Apply` still load the whole scope. SQL `Store.Grants`, scoped `Assign` and scoped `Remove` load the role graph and just the requested member's assignments. For edits that share a transaction with other application tables, see the [application-owned schema](../examples/integrations/administration/service.go).
+History has no automatic cleanup. Memory stores keep complete snapshots with a 4 MiB encoded limit per revision. SQL stores keep incremental history. SQL reads vary by operation.
+
+| Operation | Data loaded |
+| --- | --- |
+| Scoped `CreateRole`, `Grant`, `Revoke`, `Inherit`, `Detach` | Role graph only |
+| `Store.Grants`, scoped `Assign` and `Remove` | Role graph and the specified member's assignments |
+| `Read`, `At`, `Apply` and scoped `DeleteRole` | Role graph and all assignments, including the references checked before deletion |
+
+Run `go -C examples/integrations test -run '^$' -bench BenchmarkRoleEdit -benchtime=20x -benchmem ./administration` to measure scoped SQLite permission edits at 10, 1,000 and 10,000 members. The fixed iteration count keeps revision history comparable across runs.
+
+For edits that share a transaction with other application tables, see the [application-owned schema](../examples/integrations/administration/service.go).
 
 ## Upgrading snapshot storage
 
@@ -76,7 +86,7 @@ History has no automatic cleanup. Memory stores keep complete snapshots with a 4
 
 ## Shared reads
 
-`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. A miss loads that exact revision and caches its grants. Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If the initiating request fails, waiters receive the error. Other processes can fill the same immutable revision independently. Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
+`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup. Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If the initiating request fails, waiters receive the error. Other processes can fill the same immutable revision independently. Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
 
 Use the primary database for revision reads. Replica lag can delay revocations. An operation that already read the old revision can finish with those grants. Recheck at the write boundary when the action requires stronger ordering. Stop on a database or cache error. For a deliberate cache bypass, read a fresh view from the authoritative store.
 

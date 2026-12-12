@@ -12,13 +12,17 @@
 
 ## Quick start
 
-Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library.
+Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library and requires Go 1.24 or newer.
+
+From an existing Go module, run the command below. To try the example in an empty directory, run `go mod init example.com/permissions` first.
 
 ```sh
 go get github.com/goforj/authz@main
 ```
 
 ### MustNew · Can · Inherits · CanAll · CanAny
+
+Save this program as `main.go` and run `go run main.go`. In your application, get the operator role from verified membership in the resource's organization.
 
 ```go
 package main
@@ -58,7 +62,14 @@ func main() {
 
 Use `MustNew` for definitions in code. Invalid definitions panic at startup. For runtime input, [NewRoles](#newroles--all--any--not) returns an error. Use [New](#new--grants--permissions--allows--require) with an explicit list of permissions to catch misspelled grants.
 
-This library is under development. Pin the resolved commit in your module while the API evolves.
+This library is under development. Commit the version that `go get` records in your `go.mod`.
+
+| When you need to | Start with |
+| --- | --- |
+| Check ownership or tenant boundaries on a record | [Typed policies](#bind--can--require--refused) |
+| Protect an HTTP handler after authentication | [HTTP middleware](#authzhttprequire) |
+| Let organizations edit roles and membership | [Role administration](#role-administration) |
+| Persist changes or share reads across processes | [SQL and cached grants](#newsql--migrate--cachedgrants) |
 
 ## API index
 
@@ -554,7 +565,7 @@ func read(ctx context.Context, d *authzcache.Directory, organization, account st
 }
 ```
 
-A cache miss returns `authzcache.ErrMiss`. A store failure returns its error. Reload from an authoritative source or stop the operation. Shared entries expire and independent writes can race. Read the [consistency limits](docs/behavior.md#shared-data) before choosing a revocation strategy.
+A cache miss returns `authzcache.ErrMiss`. Compare it with `==` so a joined backend failure stays visible. Reload from an authoritative source or stop the operation. Shared entries expire and independent writes can race. Read the [consistency limits](docs/behavior.md#shared-data) before choosing a revocation strategy.
 
 ### Grants · PutGrants
 
@@ -567,7 +578,7 @@ func (s service) resolve(ctx context.Context, org, subject string) (authz.Grants
 		return authz.Grants{}, err
 	}
 	grants, err := s.directory.Grants(ctx, org, subject, rev)
-	if !errors.Is(err, authzcache.ErrMiss) {
+	if err != authzcache.ErrMiss {
 		return grants, err
 	}
 	var data []byte

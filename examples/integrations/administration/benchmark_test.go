@@ -78,3 +78,51 @@ func BenchmarkGrants(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkRoleEdit measures one scoped permission change as membership grows.
+// Use a fixed iteration count so each run accumulates the same revision history.
+func BenchmarkRoleEdit(b *testing.B) {
+	for _, size := range []int{10, 1000, 10000} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			ctx := context.Background()
+			db, err := sql.Open("sqlite3", ":memory:")
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err = store.Migrate(ctx); err != nil {
+				b.Fatal(err)
+			}
+			changes := []authzadmin.Change{authzadmin.Create("viewer", "read")}
+			for i := range size {
+				changes = append(changes, authzadmin.Assign(fmt.Sprint(i), "viewer"))
+			}
+			if _, err = store.Apply(ctx, "bench", "setup", 0, changes...); err != nil {
+				b.Fatal(err)
+			}
+			editor := store.Scope("bench").As("pat")
+			add := true
+			b.ReportAllocs()
+			for b.Loop() {
+				if add {
+					err = editor.Grant(ctx, "viewer", "export")
+				} else {
+					err = editor.Revoke(ctx, "viewer", "export")
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+				add = !add
+			}
+			view, err := store.Read(ctx, "bench")
+			if err != nil || len(view.Subjects()) != size || view.Allows("0", "export") == add {
+				b.Fatal("membership or grant changed unexpectedly", err)
+			}
+		})
+	}
+}

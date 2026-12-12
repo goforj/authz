@@ -40,10 +40,17 @@ type Store struct {
 // newStore shares in-flight cache reads even if a caller copies a Store value.
 func newStore(b backend) *Store { return &Store{backend: b, fills: new(sync.Map)} }
 
+// membership selects the assignment rows required by an operation. The zero
+// value needs only the role graph. Public views always include every member.
+type membership struct {
+	all     bool
+	subject string
+}
+
 type backend interface {
 	migrate(context.Context) error
 	head(context.Context, string) (uint64, error)
-	load(context.Context, string, uint64, string) (uint64, record, error)
+	load(context.Context, string, uint64, membership) (uint64, record, error)
 	append(context.Context, string, uint64, record, record) error
 }
 
@@ -116,7 +123,7 @@ func (s *Store) Migrate(ctx context.Context) error { return s.backend.migrate(ct
 
 // Read loads the latest view. A new scope starts empty at revision zero.
 func (s *Store) Read(ctx context.Context, scope string) (View, error) {
-	return s.read(ctx, scope, 0, "")
+	return s.read(ctx, scope, 0, membership{all: true})
 }
 
 // At retrieves a historical view for auditing. Never authorize current actions from history.
@@ -124,15 +131,15 @@ func (s *Store) At(ctx context.Context, scope string, revision uint64) (View, er
 	if revision == 0 || revision > 1<<63-1 {
 		return View{}, ErrNotFound
 	}
-	return s.read(ctx, scope, revision, "")
+	return s.read(ctx, scope, revision, membership{all: true})
 }
 
 // read rejects corrupt or noncanonical data before exposing any grants.
-func (s *Store) read(ctx context.Context, scope string, revision uint64, subject string) (View, error) {
+func (s *Store) read(ctx context.Context, scope string, revision uint64, members membership) (View, error) {
 	if !valid(scope) {
 		return View{}, ErrInvalid
 	}
-	n, rec, err := s.backend.load(ctx, scope, revision, subject)
+	n, rec, err := s.backend.load(ctx, scope, revision, members)
 	if err != nil {
 		return View{}, err
 	}
@@ -237,7 +244,7 @@ func NewMemory() *Store { return newStore(&memory{log: make(map[string][][]byte)
 func (m *memory) migrate(ctx context.Context) error { return ctx.Err() }
 
 // load returns immutable bytes from a single committed revision.
-func (m *memory) load(ctx context.Context, scope string, n uint64, _ string) (uint64, record, error) {
+func (m *memory) load(ctx context.Context, scope string, n uint64, _ membership) (uint64, record, error) {
 	m.mu.RLock()
 	log := m.log[scope]
 	m.mu.RUnlock()

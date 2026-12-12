@@ -122,7 +122,7 @@ func (d *database) backfill(ctx context.Context) error {
 		}
 		var old record
 		if n > 1 {
-			_, old, err = d.load(ctx, scope, n-1, "")
+			_, old, err = d.load(ctx, scope, n-1, membership{all: true})
 			if err != nil {
 				return err
 			}
@@ -141,7 +141,7 @@ func (d *database) head(ctx context.Context, scope string) (uint64, error) {
 }
 
 // load pins every query to one revision, even when another writer commits between reads.
-func (d *database) load(ctx context.Context, scope string, n uint64, subject string) (uint64, record, error) {
+func (d *database) load(ctx context.Context, scope string, n uint64, members membership) (uint64, record, error) {
 	var err error
 	if n == 0 {
 		n, err = d.head(ctx, scope)
@@ -161,10 +161,10 @@ func (d *database) load(ctx context.Context, scope string, n uint64, subject str
 		return 0, record{}, ErrInvalid
 	}
 	for _, r := range relations {
-		if r.table == "permissions" {
+		if r.table == "permissions" || (r.table == "subject_roles" && !members.all && members.subject == "") {
 			continue
 		}
-		if err := d.readRows(ctx, scope, n, subject, r, rec); err != nil {
+		if err := d.readRows(ctx, scope, n, members.subject, r, rec); err != nil {
 			return 0, record{}, err
 		}
 	}
@@ -218,15 +218,9 @@ func (d *database) readRows(ctx context.Context, scope string, n uint64, subject
 	return rows.Err()
 }
 
-// append classifies a lost revision race after the transaction has released its connection.
+// append claims a new revision before applying any edits.
 func (d *database) append(ctx context.Context, scope string, n uint64, before, after record) error {
-	err := d.write(ctx, scope, n, before, after, false)
-	if err != nil {
-		if actual, readErr := d.head(ctx, scope); readErr == nil && actual >= n {
-			return authz.ErrConflict
-		}
-	}
-	return err
+	return d.write(ctx, scope, n, before, after, false)
 }
 
 // write commits the revision claim, audit metadata and changed relationships together.
@@ -239,6 +233,12 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 	if !legacy {
 		q := "INSERT INTO " + d.prefix + "revisions (scope_key,revision,payload) VALUES (?,?,?)"
 		if _, err = tx.ExecContext(ctx, d.bind(q), scope, n, []byte("v2")); err != nil {
+			// Release the connection before checking for a competing insert.
+			// After Commit, a visible revision could instead be our own write.
+			tx.Rollback()
+			if actual, readErr := d.head(ctx, scope); readErr == nil && actual >= n {
+				return authz.ErrConflict
+			}
 			return err
 		}
 	}

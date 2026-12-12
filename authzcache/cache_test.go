@@ -180,3 +180,37 @@ func TestUnavailable(t *testing.T) {
 		t.Fatal("masked failure", err)
 	}
 }
+
+// canceledRead simulates a cache driver returning a value after the request ends.
+type canceledRead struct {
+	memory
+	cancel context.CancelFunc
+}
+
+// Get cancels the caller after reading an otherwise valid grant.
+func (c canceledRead) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	data, ok, err := c.memory.Get(ctx, key)
+	c.cancel()
+	return data, ok, err
+}
+
+// TestLateCacheHit keeps canceled directory reads from yielding usable permissions.
+func TestLateCacheHit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, err := New(canceledRead{memory{}, cancel}, "test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := authz.NewGrants("read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.PutGrants(ctx, "north", "alice", 1, allowed); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Grants(ctx, "north", "alice", 1)
+	if err != context.Canceled || got.Can("read") {
+		t.Fatal(got, err)
+	}
+}

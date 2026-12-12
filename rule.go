@@ -30,6 +30,9 @@ func Bind[A, T any](resolve func(context.Context) (A, bool), policy func(context
 	batch := func(ctx context.Context, targets []T) ([]bool, error) {
 		results := make([]bool, len(targets))
 		actor, ok := resolve(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !ok {
 			return results, nil
 		}
@@ -44,6 +47,9 @@ func Bind[A, T any](resolve func(context.Context) (A, bool), policy func(context
 	}
 	check := func(ctx context.Context, t T) error {
 		actor, ok := resolve(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !ok {
 			return ErrUnauthenticated
 		}

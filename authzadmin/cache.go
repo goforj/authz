@@ -26,6 +26,17 @@ func (s *Store) cacheScope(scope string) string {
 // Only an exact authzcache.ErrMiss triggers a fill. Wrapped or joined failures
 // propagate without falling back to an older revision.
 func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
+	grants, err := s.cachedGrants(ctx, directory, scope, subject)
+	// A cache driver can finish after cancellation, and a waiting caller can
+	// observe both the shared result and its cancellation at the same time.
+	if err == nil && ctx.Err() != nil {
+		return authz.Grants{}, ctx.Err()
+	}
+	return grants, err
+}
+
+// cachedGrants shares a fill without letting one waiter's context control the other callers.
+func (s *Store) cachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
 	if !valid(scope) || !valid(subject) {
 		return authz.Grants{}, ErrInvalid
 	}

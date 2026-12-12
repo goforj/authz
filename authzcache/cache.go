@@ -184,6 +184,9 @@ func (d *Directory) get(ctx context.Context, scope, subject, suffix string, targ
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !ok {
 		return ErrMiss
 	}

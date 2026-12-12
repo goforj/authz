@@ -134,3 +134,46 @@ func TestFill(t *testing.T) {
 		t.Fatal(g, err, cache.writes.Load())
 	}
 }
+
+// cancelCache models a driver that completes an operation after the caller cancels.
+type cancelCache struct {
+	testCache
+	cancel context.CancelFunc
+	onRead bool
+}
+
+// Get returns a successful cache hit even if the context was canceled during I/O.
+func (c cancelCache) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if c.onRead {
+		c.cancel()
+	}
+	return c.testCache.Get(ctx, key)
+}
+
+// Set simulates cancellation during publication of a freshly loaded grant.
+func (c cancelCache) Set(ctx context.Context, key string, data []byte, ttl time.Duration) error {
+	c.cancel()
+	return c.testCache.Set(ctx, key, data, ttl)
+}
+
+// TestCanceledGrantRead requires the caller to stop on cancellation during both cold and warm reads.
+func TestCanceledGrantRead(t *testing.T) {
+	s := NewMemory()
+	if _, err := s.Apply(context.Background(), "org", "pat", 0, Create("viewer", "read"), Assign("alice", "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	cache := testCache{data: map[string][]byte{}}
+	for _, warm := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		d, err := authzcache.New(cancelCache{cache, cancel, warm}, "test", time.Minute)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		got, err := s.CachedGrants(ctx, d, "org", "alice")
+		cancel()
+		if err != context.Canceled || got.Can("read") {
+			t.Errorf("warm=%t: %v %v", warm, got, err)
+		}
+	}
+}

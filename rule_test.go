@@ -49,3 +49,19 @@ func TestRule(t *testing.T) {
 	}()
 	Bind[int, int](resolve, nil)
 }
+
+// TestCanceledGuest prevents resolver cancellation from looking like an ordinary guest.
+func TestCanceledGuest(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		rule := Bind(func(context.Context) (int, bool) { cancel(); return 0, false }, func(context.Context, int, int) error { t.Fatal("unexpected policy"); return nil })
+		if batch {
+			if got, err := rule.CanMany(ctx, []int{1}); err != context.Canceled || got != nil {
+				t.Errorf("batch: %v %v", got, err)
+			}
+		} else if ok, err := rule.Can(ctx, 1); ok || err != context.Canceled {
+			t.Errorf("single: %v %v", ok, err)
+		}
+		cancel()
+	}
+}

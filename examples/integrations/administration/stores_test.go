@@ -62,6 +62,20 @@ func TestStores(t *testing.T) {
 	}
 }
 
+// workerCache lets one reader lose connectivity without stopping a shared Redis server.
+type workerCache struct {
+	authzcache.Store
+	failure error
+}
+
+// Get simulates a failed read even when the backend still holds a valid entry.
+func (c *workerCache) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if c.failure != nil {
+		return nil, false, c.failure
+	}
+	return c.Store.Get(ctx, key)
+}
+
 // contract exercises the same admin operations and audit history for all stores.
 func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -84,6 +98,11 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	}
 	initial, err := a.Apply(ctx, scope, "pat", 0, authzadmin.Create("viewer", "read"), authzadmin.Create("editor", "rename"), authzadmin.Inherit("editor", "viewer"), authzadmin.Assign("alice", "editor"))
 	if err != nil || !initial.Allows("alice", "read") {
+		t.Fatal(err)
+	}
+	link := &workerCache{Store: store}
+	worker, err := b.WithCache(link, "admin-contract", time.Minute)
+	if err != nil {
 		t.Fatal(err)
 	}
 	prior, err := b.CachedGrants(ctx, directory, scope, "alice")
@@ -118,6 +137,13 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	if err != nil || view.Revision() != 1 || len(view.Explain("alice", "read").Path) != 2 {
 		t.Fatal("partial update", err)
 	}
+	if g, err := worker.Grants(ctx, scope, "alice"); err != nil || !g.Can("read") || !g.Can("rename") {
+		t.Fatal("worker missed initial grants", err)
+	}
+	link.failure = errors.New("worker cache offline")
+	if g, err := worker.Grants(ctx, scope, "alice"); !errors.Is(err, link.failure) || g.Can("read") || g.Can("rename") {
+		t.Fatal("cached access during outage", err)
+	}
 	results := make(chan error, 2)
 	for _, store := range []*authzadmin.Store{a, b} {
 		go func() {
@@ -136,8 +162,9 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	if err := directory.PutGrants(ctx, scope, "alice", 1, prior); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		g, err := fresh.Grants(ctx, scope, "alice")
+	link.failure = nil
+	for _, reader := range []*authzadmin.Store{worker, fresh, worker} {
+		g, err := reader.Grants(ctx, scope, "alice")
 		if err != nil || g.Can("read") || !g.Can("rename") {
 			t.Fatal("stale grant", err)
 		}
@@ -170,6 +197,12 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	}
 	if _, err := fresh.At(ctx, scope, 3); err != authzadmin.ErrNotFound {
 		t.Fatal(err)
+	}
+	if _, err := a.Apply(ctx, scope, "pat", 2, authzadmin.Grant("viewer", "read")); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := worker.Grants(ctx, scope, "alice"); err != nil || !g.Can("read") || !g.Can("rename") {
+		t.Fatal("worker missed restored grant", err)
 	}
 }
 

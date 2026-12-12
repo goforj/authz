@@ -129,12 +129,15 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	if !(x == nil && y == authz.ErrConflict || y == nil && x == authz.ErrConflict) {
 		t.Fatal("writers", x, y)
 	}
-	fresh := reopen()
+	fresh, err := reopen().WithCache(store, "admin-contract", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := directory.PutGrants(ctx, scope, "alice", 1, prior); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		g, err := fresh.CachedGrants(ctx, directory, scope, "alice")
+		g, err := fresh.Grants(ctx, scope, "alice")
 		if err != nil || g.Can("read") || !g.Can("rename") {
 			t.Fatal("stale grant", err)
 		}

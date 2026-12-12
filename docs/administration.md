@@ -86,11 +86,13 @@ For edits that share a transaction with other application tables, see the [appli
 
 ## Shared reads
 
-Each `NewMemory()` store starts its own history at revision zero. Its cached grants are private to that instance, even if the cache survives a restart. A new store ignores entries from older instances and earlier library versions. Those entries expire normally. Use `CachedGrants` to populate the cache for memory stores. A direct `Directory.PutGrants` call with the plain scope key cannot seed these private entries.
+Call `cached, err := store.WithCache(cacheStore, namespace, ttl)` once during setup. Check the error, then use `cached.Grants(ctx, scope, subject)` in requests and workers. The returned store shares the original history and writes. Only its `Grants` method uses the configured cache. You still own the cache client. If you already have a directory, `store.CachedGrants(ctx, directory, scope, subject)` uses that directory for one lookup.
+
+Each `NewMemory()` store starts its own history at revision zero. Its cached grants are private to that instance, even if the cache survives a restart. A new store ignores entries from older instances and earlier library versions. Those entries expire normally. A direct `Directory.PutGrants` call with the plain scope key cannot seed these private entries.
 
 For shared authorization across processes, connect each process to the same SQL database and table prefix, then use the same cache namespace. Redis alone cannot synchronize independent in-memory histories.
 
-`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup.
+Both cached lookup methods read the latest revision from the authoritative store and look up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup.
 
 Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If cancellation occurs while a driver publishes a cache entry, the entry can remain valid for other requests. The canceled caller receives no grants. If the shared fill fails, waiters receive the error. Other processes can fill the same immutable revision independently.
 

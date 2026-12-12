@@ -4,10 +4,25 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"time"
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
 )
+
+// WithCache returns a copy that uses the supplied cache for Grants. Both stores
+// share the same history. The original store keeps its own cache configuration.
+// Configure once at startup with a unique namespace per database and table prefix.
+// The caller owns the cache. Rotate the namespace after restoring a backup.
+func (s *Store) WithCache(cache authzcache.Store, namespace string, ttl time.Duration) (*Store, error) {
+	directory, err := authzcache.New(cache, namespace, ttl)
+	if err != nil {
+		return nil, err
+	}
+	cached := *s
+	cached.directory = directory
+	return &cached, nil
+}
 
 // cacheScope isolates independent memory histories, even after a restart with
 // the same Redis namespace. Hashing keeps a 256-byte scope within the key limit.
@@ -105,7 +120,12 @@ func (m *memory) head(ctx context.Context, scope string) (uint64, error) {
 }
 
 // Grants resolves one subject without fetching other members from SQL.
+// WithCache enables revision checks and cache fills as described by CachedGrants.
+// Cache failures return an error and no grants.
 func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants, error) {
+	if s.directory != nil {
+		return s.CachedGrants(ctx, s.directory, scope, subject)
+	}
 	if !valid(subject) {
 		return authz.Grants{}, ErrInvalid
 	}

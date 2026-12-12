@@ -79,7 +79,7 @@ Commit your `go.mod` and `go.sum` to keep the same version across builds.
 | Permission names | [Resource, Permission](#resource--permission) · [ValidatePermissions, ValidateRoles, Check](#validatepermissions--validateroles--check) |
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Diagnostics | [Explain](#explain) |
-| Administration | [Scope, As, CreateRole, Assign](#scope--as--createrole--assign) · [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, CachedGrants](#newsql--migrate--cachedgrants) |
+| Administration | [Scope, As, CreateRole, Assign](#scope--as--createrole--assign) · [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, WithCache, Grants](#newsql--migrate--cachedgrants) |
 | Access reports | [RoleNames, Permissions, SubjectsWithRole, SubjectsWithPermission](#rolenames--permissions--subjectswithrole--subjectswithpermission) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
@@ -498,7 +498,38 @@ The [multi-tenant example](examples/saas/main.go) revokes Alice's access in one 
 
 ### NewSQL · Migrate · CachedGrants
 
-Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers. The [SQLite example](examples/integrations/persistence/main.go) shows how to read grants through a memory cache. Swap in the Redis store below to share reads across processes. Each lookup still checks the database revision.
+Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
+
+If you use v0.1.0, pass an existing directory to `store.CachedGrants(ctx, directory, scope, subject)` for each cached lookup. The following example uses `WithCache`, added after v0.1.0.
+
+#### WithCache · Grants
+
+Call `store.Grants(ctx, scope, subject)` for one member. To cache those reads, call `WithCache` once at startup and use the returned store. The [SQLite example](examples/integrations/persistence/main.go) assigns Alice a role in a new database and checks her access with a process-local cache.
+
+```go
+store, err = store.WithCache(cache.NewMemoryStore(ctx), "demo", time.Minute)
+if err != nil {
+	log.Fatal(err)
+}
+
+const viewer authz.Role = "viewer"
+const read authz.Permission = "device:read"
+_, err = store.Apply(ctx, "north", "setup", 0,
+	authzadmin.Create(viewer, read),
+	authzadmin.Assign("alice", viewer),
+)
+if err != nil {
+	log.Fatal(err)
+}
+grants, err := store.Grants(ctx, "north", "alice")
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Can read:", grants.Can(read))
+// Can read: true
+```
+
+For shared reads, pass `rediscache.New(rediscache.Config{Client: client})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
 
 ## Memory and Redis
 

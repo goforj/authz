@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/authzcache"
 )
 
 // ErrNotFound indicates that the requested historical revision does not exist.
@@ -34,8 +35,9 @@ const maxBytes = 4 << 20
 // Store publishes each scope's changes and audit metadata atomically.
 // A store is safe for concurrent use. It borrows any database supplied by the caller.
 type Store struct {
-	backend backend
-	fills   *sync.Map
+	backend   backend
+	fills     *sync.Map
+	directory *authzcache.Directory
 }
 
 // newStore shares in-flight cache reads even if a caller copies a Store value.

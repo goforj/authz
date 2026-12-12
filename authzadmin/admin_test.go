@@ -275,3 +275,44 @@ func TestCatalogOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestWithCache checks that cache configuration is local to a handle while edits
+// and revocations are visible across all handles to the same history.
+func TestWithCache(t *testing.T) {
+	ctx := context.Background()
+	base := NewMemory()
+	cache := testCache{data: map[string][]byte{}}
+	if s, err := base.WithCache(cache, "", time.Minute); err == nil || s != nil {
+		t.Fatal("empty namespace accepted")
+	}
+	if s, err := base.WithCache(cache, "test", 0); err == nil || s != nil {
+		t.Fatal("zero expiry accepted")
+	}
+	cached, err := base.WithCache(cache, "test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline := errors.New("offline")
+	broken, err := cached.WithCache(testCache{failure: offline}, "other", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cached.Apply(ctx, "club", "pat", 0, Create("viewer", "read"), Assign("alice", "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := base.Grants(ctx, "club", "alice"); err != nil || !g.Can("read") || len(cache.data) != 0 {
+		t.Fatal("base cache changed", err)
+	}
+	if g, err := cached.Grants(ctx, "club", "alice"); err != nil || !g.Can("read") || len(cache.data) != 1 {
+		t.Fatal("cache fill", err)
+	}
+	if g, err := broken.Grants(ctx, "club", "alice"); err != offline || g.Can("read") {
+		t.Fatal("cache failure", err)
+	}
+	if _, err := base.Apply(ctx, "club", "pat", 1, Remove("alice", "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := cached.Grants(ctx, "club", "alice"); err != nil || g.Can("read") {
+		t.Fatal("stale grant", err)
+	}
+}

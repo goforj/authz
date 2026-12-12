@@ -10,7 +10,6 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzadmin"
-	"github.com/goforj/authz/authzcache"
 	_ "github.com/mattn/go-sqlite3"
 	"goforj.dev/cache"
 )
@@ -31,7 +30,7 @@ func main() {
 	if err := store.Migrate(ctx); err != nil {
 		log.Fatal(err)
 	}
-	directory, err := authzcache.New(cache.NewMemoryStore(ctx), "demo", time.Minute)
+	store, err = store.WithCache(cache.NewMemoryStore(ctx), "demo", time.Minute)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -45,7 +44,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	grants, err := store.CachedGrants(ctx, directory, "north", "alice")
+	grants, err := store.Grants(ctx, "north", "alice")
 	if err != nil {
 		log.Fatal(err)
 	}

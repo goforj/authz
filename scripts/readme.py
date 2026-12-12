@@ -35,6 +35,8 @@ for file in sorted(examples.rglob("main.go")):
         service = (file.parent / "service.go").read_text()
         resolve = service[service.index("func (s service) resolve"):service.index("// change replaces")].strip()
         text = text.replace("{{versioned}}", "```go\n" + resolve + "\n```")
+    if name == "persistence":
+        body = body[body.index("\tstore, err = store.WithCache"):]
     if name == "distributed":
         text = text.replace("{{read}}", "```go\n" + source[source.index("func read("):].strip() + "\n```")
     if name in {"composition", "distributed", "policy"}:

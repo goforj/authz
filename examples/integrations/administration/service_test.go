@@ -142,3 +142,19 @@ func TestReplica(t *testing.T) {
 	read(false)
 	check(t, s, "north", "alice", false)
 }
+
+// TestSkippedAudit requires a real audit row before the organization update can commit.
+func TestSkippedAudit(t *testing.T) {
+	ctx := context.Background()
+	s := openService(t, filepath.Join(t.TempDir(), "audit.db"), cache.NewMemoryStore(ctx), "audit")
+	if err := s.seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, "CREATE TRIGGER skip_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.edit(ctx, "north", "pat", 1, change{member: "alice"}); err == nil {
+		t.Error("edit succeeded without an audit entry")
+	}
+	check(t, s, "north", "alice", true)
+}

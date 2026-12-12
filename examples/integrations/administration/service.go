@@ -175,8 +175,16 @@ func (s service) edit(ctx context.Context, org, actor string, expected uint64, c
 	if c.role != "" {
 		kind, target = "role", string(c.role)
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO audit VALUES (?,?,?,?,?)", org, expected+1, actor, kind, target); err != nil {
+	result, err = tx.ExecContext(ctx, "INSERT INTO audit VALUES (?,?,?,?,?)", org, expected+1, actor, kind, target)
+	if err != nil {
 		return err
+	}
+	n, err = result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("administration: expected one audit entry")
 	}
 	return tx.Commit()
 }

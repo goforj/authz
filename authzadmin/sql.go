@@ -117,7 +117,7 @@ func (d *database) backfill(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if _, err = rec.view(n); err != nil {
+		if _, err = rec.view(scope, n); err != nil {
 			return err
 		}
 		var old record

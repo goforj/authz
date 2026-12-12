@@ -23,6 +23,8 @@ for file in sorted(examples.rglob("main.go")):
         text = text.replace("{{owner}}", "```go\n" + owner + "\n```")
         text = text.replace("{{batch}}", "```go\n" + textwrap.dedent("\tdevices := " + targets) + "\n```")
         body = setup
+    if name == "saas":
+        body = body[body.index("\tfmt.Println(\"Roles:"):body.index("\talice := session")]
     if name == "web":
         body = body.split("\n\tr := httptest")[0]
     if name == "policy":

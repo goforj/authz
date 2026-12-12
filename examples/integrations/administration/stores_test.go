@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -126,6 +127,21 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	old, err := fresh.At(ctx, scope, 1)
 	if err != nil || old.Actor() != "pat" || !old.Allows("alice", "read") {
 		t.Fatal("audit", err)
+	}
+	if old.Scope() != scope || current.Scope() != scope || other.Scope() == scope || len(other.Subjects()) != 0 {
+		t.Fatal("report scope")
+	}
+	if !slices.Equal(old.RoleNames(), []authz.Role{"editor", "viewer"}) || !slices.Equal(old.Permissions(), []authz.Permission{"read", "rename"}) || !slices.Equal(current.Permissions(), []authz.Permission{"rename"}) {
+		t.Fatal("inventory")
+	}
+	if direct, err := old.SubjectsWithRole("viewer"); err != nil || len(direct) != 0 {
+		t.Fatal(direct, err)
+	}
+	if readers, err := old.SubjectsWithPermission("read"); err != nil || !slices.Equal(readers, []string{"alice"}) {
+		t.Fatal(readers, err)
+	}
+	if _, err := current.SubjectsWithPermission("read"); !errors.Is(err, authz.ErrUnknownPermission) {
+		t.Fatal("revoked report", err)
 	}
 	if _, err := fresh.At(ctx, scope, 3); err != authzadmin.ErrNotFound {
 		t.Fatal(err)

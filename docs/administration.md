@@ -25,6 +25,27 @@ Use `Store.Apply` when several changes must succeed together or a permission che
 
 Every accepted batch creates a revision, even if effective permissions stay the same. Use `View.Direct` to populate an editor. `Catalog` flattens the graph and loses the distinction between direct and inherited grants. `Roles` returns direct assignments. Use `Allows`, `Grants` and `Explain` on the same view for consistent results within an operation.
 
+## Access reports
+
+Use `store.Read(ctx, scope)` once, then check the reader's authority on the returned view before disclosing membership. Each query uses that revision and returns a sorted, independent slice. Use `At` to answer the same questions about a past revision after authorizing the reader against current data.
+
+| Question | Call |
+| --- | --- |
+| Which roles exist, including empty roles? | `view.RoleNames()` |
+| Which permissions does at least one role grant? | `view.Permissions()` |
+| Who has at least one assignment? | `view.Subjects()` |
+| Who holds this role directly? | `view.SubjectsWithRole(role)` |
+| Which roles grant this permission, including through parents? | `view.RolesWithPermission(permission)` |
+| Who receives this grant through any assigned role? | `view.SubjectsWithPermission(permission)` |
+
+Each subject appears once even when several roles grant access. Use `view.Explain(subject, permission)` to see one path. Check record-specific policies separately. For example, the [publishing service](../examples/saas/service.go) prevents authors from approving their own drafts.
+
+A known role or permission with no matching members produces an empty result and a nil error. Use `errors.Is` to detect `authz.ErrUnknownRole` or `authz.ErrUnknownPermission`. Revoking the last direct grant removes a managed permission from the index. For static catalogs, `access.Snapshot()` also exposes `RoleNames`, `Permissions` and `RolesWithPermission`. Explicitly declared permissions stay listed even without grants.
+
+Include both `view.Scope()` and `view.Revision()` when submitting an edit from a report. Compare both with a fresh, authorized view. Two organizations can have the same revision number.
+
+Subject lookups by role or permission scan the view's membership and sort the matches in memory. They perform no additional SQL queries. Use `Store.Grants` for a single member. Benchmark a loaded view with `go test -run '^$' -bench BenchmarkSubjectsWithPermission -benchmem ./authzadmin`. The benchmark selects one in ten subjects at three sizes up to 100,000 members.
+
 ## Storage and history
 
 `NewMemory()` retains all revisions for the lifetime of the store. For durable history, open a Go `database/sql` pool with your driver, then call `NewSQL(db, dialect)`. Choose `SQLite`, `MySQL` (InnoDB) or `Postgres`. The application owns the pool. The [SQLite program](../examples/integrations/persistence/main.go) uses a temporary in-memory database. Use a file for persistence across restarts.

@@ -1,0 +1,8 @@
+Roles: [lead manager publisher]
+Permissions: [article.publish publishing.manage]
+Assigned publisher: [bob]
+Publishing grants: [alice bob]
+Alice's grant path: [lead publisher]
+Alice can publish Bob's draft: true
+After revocation in north: false
+Still allowed in south: true

@@ -62,6 +62,7 @@ type record struct {
 
 // View pins a complete revision, including the role graph and member assignments.
 type View struct {
+	scope    string
 	revision uint64
 	data     record
 	snapshot authz.Snapshot
@@ -139,9 +140,9 @@ func (s *Store) read(ctx context.Context, scope string, revision uint64, subject
 		if revision != 0 {
 			return View{}, ErrNotFound
 		}
-		return View{data: record{Roles: map[authz.Role]role{}, Members: map[string][]authz.Role{}}}, nil
+		return View{scope: scope, data: record{Roles: map[authz.Role]role{}, Members: map[string][]authz.Role{}}}, nil
 	}
-	return rec.view(n)
+	return rec.view(scope, n)
 }
 
 // decode validates legacy snapshots before importing them or serving memory reads.
@@ -158,7 +159,7 @@ func decode(raw []byte) (record, error) {
 }
 
 // view compiles the complete graph so a malformed or cyclic edit cannot be published.
-func (rec record) view(revision uint64) (View, error) {
+func (rec record) view(scope string, revision uint64) (View, error) {
 	defs := make([]authz.Definition, 0, len(rec.Roles))
 	for name, d := range rec.Roles {
 		defs = append(defs, name.Can(d.Grants...).Inherits(d.Parents...))
@@ -176,7 +177,7 @@ func (rec record) view(revision uint64) (View, error) {
 			return View{}, err
 		}
 	}
-	return View{revision, rec, snap}, nil
+	return View{scope: scope, revision: revision, data: rec, snapshot: snap}, nil
 }
 
 // Apply atomically publishes a batch in order or returns authz.ErrConflict if expected
@@ -214,7 +215,7 @@ func (s *Store) publish(ctx context.Context, scope, actor string, old View, chan
 			return View{}, err
 		}
 	}
-	next, err := rec.view(old.revision + 1)
+	next, err := rec.view(scope, old.revision+1)
 	if err != nil {
 		return View{}, err
 	}

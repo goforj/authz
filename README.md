@@ -69,6 +69,7 @@ This library is under development. Pin the resolved commit in your module while 
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Diagnostics | [Explain](#explain) |
 | Administration | [Scope, As, CreateRole, Assign](#scope--as--createrole--assign) · [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, CachedGrants](#newsql--migrate--cachedgrants) |
+| Access reports | [RoleNames, Permissions, SubjectsWithRole, SubjectsWithPermission](#rolenames--permissions--subjectswithrole--subjectswithpermission) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
@@ -457,6 +458,33 @@ fmt.Println("Previous grant path:", previous.Explain("alice", read).Path)
 
 Authenticate the editor and check which changes they can make before calling `Apply`. If another edit wins, reload the view and repeat those checks before retrying.
 
+### RoleNames · Permissions · SubjectsWithRole · SubjectsWithPermission
+
+Who can publish? Bob has the publisher role. Alice inherits its grants through the lead role. After checking the manager's authority, use the same `view` for every query in the report.
+
+```go
+fmt.Println("Roles:", view.RoleNames())
+// Roles: [lead manager publisher]
+fmt.Println("Permissions:", view.Permissions())
+// Permissions: [article.publish publishing.manage]
+direct, err := view.SubjectsWithRole(publisher)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Assigned publisher:", direct)
+// Assigned publisher: [bob]
+publishers, err := view.SubjectsWithPermission(publish)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Publishing grants:", publishers)
+// Publishing grants: [alice bob]
+fmt.Println("Alice's grant path:", view.Explain("alice", publish).Path)
+// Alice's grant path: [lead publisher]
+```
+
+The [multi-tenant example](examples/saas/main.go) revokes Alice's access in one organization while preserving her access in another. Its [publishing policy](examples/saas/service.go) also checks the draft's organization and author. See [access reports](docs/administration.md#access-reports) for query costs and error handling.
+
 ### NewSQL · Migrate · CachedGrants
 
 Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers. The [SQLite example](examples/integrations/persistence/main.go) shows how to read grants through a memory cache. Swap in the Redis store below to share reads across processes. Each lookup still checks the database revision.
@@ -586,6 +614,7 @@ Run these commands from the repository root. The examples use synthetic identiti
 - [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision. Run `go -C examples/management run .`
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation. Run `go -C examples/policy run .`
 - [`quickstart`](examples/quickstart/main.go) checks a member's inherited permissions. Run `go -C examples/quickstart run .`
+- [`saas`](examples/saas/main.go) reviews publishing access across two organizations and revokes a membership. Run `go -C examples/saas run .`
 - [`scoped`](examples/scoped/main.go) provisions a role and assigns it within one organization. Run `go -C examples/scoped run .`
 - [`web`](examples/web/main.go) exercises a protected HTTP handler without opening a port. Run `go -C examples/web run .`
 

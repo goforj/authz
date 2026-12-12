@@ -23,7 +23,44 @@ func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Director
 	if !errors.Is(err, authzcache.ErrMiss) {
 		return grants, err
 	}
-	view, err := s.At(ctx, scope, rev)
+	key := fillKey{directory, scope, subject, rev}
+	pending := &fill{done: make(chan struct{})}
+	active, loaded := s.fills.LoadOrStore(key, pending)
+	if loaded {
+		other := active.(*fill)
+		select {
+		case <-ctx.Done():
+			return authz.Grants{}, ctx.Err()
+		case <-other.done:
+			return other.grants, other.err
+		}
+	}
+	defer s.fills.Delete(key)
+	defer close(pending.done)
+	pending.grants, pending.err = s.fill(ctx, key)
+	return pending.grants, pending.err
+}
+
+type fillKey struct {
+	directory      *authzcache.Directory
+	scope, subject string
+	revision       uint64
+}
+
+type fill struct {
+	done   chan struct{}
+	grants authz.Grants
+	err    error
+}
+
+// fill rechecks the cache in case another request completed between the miss and registration.
+func (s *Store) fill(ctx context.Context, key fillKey) (authz.Grants, error) {
+	directory, scope, subject, rev := key.directory, key.scope, key.subject, key.revision
+	grants, err := directory.Grants(ctx, scope, subject, rev)
+	if !errors.Is(err, authzcache.ErrMiss) {
+		return grants, err
+	}
+	view, err := s.read(ctx, scope, rev, subject)
 	if err != nil {
 		return authz.Grants{}, err
 	}
@@ -34,15 +71,21 @@ func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Director
 	return grants, nil
 }
 
-// head avoids decoding all assignments for a cache hit.
+// head reads the memory revision without decoding a snapshot.
 func (m *memory) head(ctx context.Context, scope string) (uint64, error) {
-	rev, _, err := m.load(ctx, scope, 0)
-	return rev, err
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return uint64(len(m.log[scope])), ctx.Err()
 }
 
-// head reads only the newest primary key under this scope.
-func (d *database) head(ctx context.Context, scope string) (uint64, error) {
-	var rev uint64
-	err := d.db.QueryRowContext(ctx, d.bind("SELECT COALESCE(MAX(revision),0) FROM authz_revisions WHERE scope_key=?"), scope).Scan(&rev)
-	return rev, err
+// Grants resolves one subject without fetching other members from SQL.
+func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants, error) {
+	if !valid(subject) {
+		return authz.Grants{}, ErrInvalid
+	}
+	v, err := s.read(ctx, scope, 0, subject)
+	if err != nil {
+		return authz.Grants{}, err
+	}
+	return v.Grants(subject), nil
 }

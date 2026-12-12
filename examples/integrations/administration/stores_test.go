@@ -36,6 +36,12 @@ func TestStores(t *testing.T) {
 			if tc.dsn == "" {
 				t.Skip("no database configured")
 			}
+			db, err := sql.Open(tc.driver, tc.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			upgrade(t, db, tc.dialect)
 			open := func() *authzadmin.Store {
 				db, err := sql.Open(tc.driver, tc.dsn)
 				if err != nil {
@@ -123,5 +129,103 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	}
 	if _, err := fresh.At(ctx, scope, 3); err != authzadmin.ErrNotFound {
 		t.Fatal(err)
+	}
+}
+
+// upgrade simulates an interrupted import, then checks history and incremental membership changes.
+func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
+	t.Helper()
+	ctx := context.Background()
+	prefix := fmt.Sprintf("legacy_%d_", time.Now().UnixNano())
+	store, err := authzadmin.NewSQLWithPrefix(db, dialect, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if err = store.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, table := range []string{"roles", "permissions", "role_permissions", "role_inheritance", "subject_roles", "audit_log", "revisions"} {
+			if _, err := db.Exec("DROP TABLE " + prefix + table); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	first := `{"Version":1,"Actor":"pat","Time":123,"Roles":{"viewer":{"Grants":["read"],"Parents":null}},"Members":{"alice":["viewer"]}}`
+	second := `{"Version":1,"Actor":"kim","Time":456,"Roles":{"viewer":{"Grants":["read"],"Parents":null}},"Members":{"alice":["viewer"],"bob":["viewer"]}}`
+	insert := "INSERT INTO " + prefix + "revisions (scope_key,revision,payload) VALUES ('north',?,?)"
+	if dialect == authzadmin.Postgres {
+		insert = "INSERT INTO " + prefix + "revisions (scope_key,revision,payload) VALUES ('north',$1,$2)"
+	}
+	for i, data := range []string{first, "invalid"} {
+		if _, err = db.Exec(insert, i+1, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = store.Migrate(ctx); err != authzadmin.ErrInvalid {
+		t.Fatal("bad snapshot", err)
+	}
+	if _, err = store.Read(ctx, "north"); err == nil {
+		t.Fatal("served stale head")
+	}
+	if _, err = db.Exec("DELETE FROM " + prefix + "revisions WHERE revision=2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(insert, 2, []byte(second)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = store.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, err := store.At(ctx, "north", 1)
+	if err != nil || old.Actor() != "pat" || old.ChangedAt().UnixMilli() != 123 || !old.Allows("alice", "read") || old.Allows("bob", "read") {
+		t.Fatal("legacy", err)
+	}
+	north := store.Scope("north")
+	editor := north.As("alex")
+	if err = editor.Remove(ctx, "alice", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	g, err := store.Grants(ctx, "north", "bob")
+	if err != nil || !g.Can("read") {
+		t.Fatal("unrelated member", err)
+	}
+	if err = editor.Assign(ctx, "alice", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if err = editor.Revoke(ctx, "viewer", "read"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := north.Read(ctx)
+	if err != nil || v.Revision() != 5 || v.Allows("bob", "read") || v.Actor() != "alex" {
+		t.Fatal(v, err)
+	}
+	for table, want := range map[string]int{"audit_log": 5, "roles": 1, "subject_roles": 3, "role_permissions": 1, "permissions": 1} {
+		var count int
+		if err = db.QueryRow("SELECT COUNT(*) FROM " + prefix + table).Scan(&count); err != nil || count != want {
+			t.Fatal(table, count, want, err)
+		}
+	}
+	for n := uint64(1); n <= 5; n++ {
+		v, err = store.At(ctx, "north", n)
+		if err != nil || v.Allows("alice", "read") != (n != 3 && n != 5) || v.Allows("bob", "read") != (n >= 2 && n < 5) {
+			t.Fatal("at", n, err)
+		}
+	}
+	// A duplicate relationship forces the insert to fail after the revision and audit writes.
+	if _, err = db.Exec("INSERT INTO " + prefix + "roles (scope_key,revision,role_key) VALUES ('north',6,'duplicate')"); err != nil {
+		t.Fatal(err)
+	}
+	if err = editor.CreateRole(ctx, "duplicate"); err == nil {
+		t.Fatal("expected duplicate")
+	}
+	if v, err = north.Read(ctx); err != nil || v.Revision() != 5 {
+		t.Fatal("partial write", err)
+	}
+	if _, err = store.At(ctx, "north", 6); err != authzadmin.ErrNotFound {
+		t.Fatal("partial audit", err)
 	}
 }

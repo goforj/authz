@@ -186,10 +186,10 @@ func TestCachedGrants(t *testing.T) {
 	if _, err := s.Apply(canceled, "north", "pat", 1, Create("x")); err != context.Canceled {
 		t.Fatal(err)
 	}
-	if err := m.append(canceled, "a", 1, nil); err != context.Canceled {
+	if err := m.append(canceled, "a", 1, record{}, record{}); err != context.Canceled {
 		t.Fatal(err)
 	}
-	if err := m.append(ctx, "north", 1, nil); err != authz.ErrConflict {
+	if err := m.append(ctx, "north", 1, record{}, record{}); err != authz.ErrConflict {
 		t.Fatal(err)
 	}
 }

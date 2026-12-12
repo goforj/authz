@@ -1,5 +1,5 @@
 // Package authzadmin manages revisioned role definitions and assignments for
-// small, independently administered scopes. The application authenticates the
+// independently administered scopes. The application authenticates the
 // editor and authorizes each change against the revision passed to Apply.
 package authzadmin
 
@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -29,15 +30,21 @@ var ErrInUse = errors.New("authzadmin: role still in use")
 
 const maxBytes = 4 << 20
 
-// Store publishes a scope's complete state and audit metadata in one append.
+// Store publishes each scope's changes and audit metadata atomically.
 // A store is safe for concurrent use. It borrows any database supplied by the caller.
-type Store struct{ backend backend }
+type Store struct {
+	backend backend
+	fills   *sync.Map
+}
+
+// newStore shares in-flight cache reads even if a caller copies a Store value.
+func newStore(b backend) *Store { return &Store{backend: b, fills: new(sync.Map)} }
 
 type backend interface {
 	migrate(context.Context) error
 	head(context.Context, string) (uint64, error)
-	load(context.Context, string, uint64) (uint64, []byte, error)
-	append(context.Context, string, uint64, []byte) error
+	load(context.Context, string, uint64, string) (uint64, record, error)
+	append(context.Context, string, uint64, record, record) error
 }
 
 type role struct {
@@ -103,26 +110,28 @@ func valid(key string) bool {
 	return key != "" && len(key) <= 256 && strings.TrimSpace(key) == key && utf8.ValidString(key) && strings.IndexFunc(key, unicode.IsControl) < 0
 }
 
-// Migrate creates the SQL revision table if absent. Memory stores need no setup.
+// Migrate creates the SQL tables and imports legacy history. Memory stores need no setup.
 func (s *Store) Migrate(ctx context.Context) error { return s.backend.migrate(ctx) }
 
 // Read loads the latest view. A new scope starts empty at revision zero.
-func (s *Store) Read(ctx context.Context, scope string) (View, error) { return s.read(ctx, scope, 0) }
+func (s *Store) Read(ctx context.Context, scope string) (View, error) {
+	return s.read(ctx, scope, 0, "")
+}
 
 // At retrieves a historical view for auditing. Never authorize current actions from history.
 func (s *Store) At(ctx context.Context, scope string, revision uint64) (View, error) {
 	if revision == 0 || revision > 1<<63-1 {
 		return View{}, ErrNotFound
 	}
-	return s.read(ctx, scope, revision)
+	return s.read(ctx, scope, revision, "")
 }
 
 // read rejects corrupt or noncanonical data before exposing any grants.
-func (s *Store) read(ctx context.Context, scope string, revision uint64) (View, error) {
+func (s *Store) read(ctx context.Context, scope string, revision uint64, subject string) (View, error) {
 	if !valid(scope) {
 		return View{}, ErrInvalid
 	}
-	n, raw, err := s.backend.load(ctx, scope, revision)
+	n, rec, err := s.backend.load(ctx, scope, revision, subject)
 	if err != nil {
 		return View{}, err
 	}
@@ -132,15 +141,20 @@ func (s *Store) read(ctx context.Context, scope string, revision uint64) (View, 
 		}
 		return View{data: record{Roles: map[authz.Role]role{}, Members: map[string][]authz.Role{}}}, nil
 	}
+	return rec.view(n)
+}
+
+// decode validates legacy snapshots before importing them or serving memory reads.
+func decode(raw []byte) (record, error) {
 	var rec record
 	if len(raw) > maxBytes || json.Unmarshal(raw, &rec) != nil || rec.Version != 1 || rec.Roles == nil || rec.Members == nil || !valid(rec.Actor) {
-		return View{}, ErrInvalid
+		return record{}, ErrInvalid
 	}
 	canonical, _ := json.Marshal(rec)
 	if !bytes.Equal(raw, canonical) {
-		return View{}, ErrInvalid
+		return record{}, ErrInvalid
 	}
-	return rec.view(n)
+	return rec, nil
 }
 
 // view compiles the complete graph so a malformed or cyclic edit cannot be published.
@@ -178,7 +192,17 @@ func (s *Store) Apply(ctx context.Context, scope, actor string, expected uint64,
 	if old.revision != expected {
 		return View{}, authz.ErrConflict
 	}
+	return s.publish(ctx, scope, actor, old, changes...)
+}
+
+// publish compares the edited state with the pinned input, then claims the next revision.
+func (s *Store) publish(ctx context.Context, scope, actor string, old View, changes ...Change) (View, error) {
+	if old.revision >= 1<<63-1 {
+		return View{}, ErrInvalid
+	}
 	rec := old.data
+	rec.Roles = maps.Clone(rec.Roles)
+	rec.Members = maps.Clone(rec.Members)
 	rec.Version = 1
 	rec.Actor = actor
 	rec.Time = time.Now().UnixMilli()
@@ -190,15 +214,11 @@ func (s *Store) Apply(ctx context.Context, scope, actor string, expected uint64,
 			return View{}, err
 		}
 	}
-	next, err := rec.view(expected + 1)
+	next, err := rec.view(old.revision + 1)
 	if err != nil {
 		return View{}, err
 	}
-	raw, _ := json.Marshal(rec)
-	if len(raw) > maxBytes {
-		return View{}, ErrInvalid
-	}
-	if err := s.backend.append(ctx, scope, next.revision, raw); err != nil {
+	if err := s.backend.append(ctx, scope, next.revision, old.data, rec); err != nil {
 		return View{}, err
 	}
 	return next, nil
@@ -210,30 +230,35 @@ type memory struct {
 }
 
 // NewMemory starts an isolated store. Its history lasts until the store is discarded.
-func NewMemory() *Store { return &Store{&memory{log: make(map[string][][]byte)}} }
+func NewMemory() *Store { return newStore(&memory{log: make(map[string][][]byte)}) }
 
 // migrate preserves cancellation behavior for applications using interchangeable stores.
 func (m *memory) migrate(ctx context.Context) error { return ctx.Err() }
 
 // load returns immutable bytes from a single committed revision.
-func (m *memory) load(ctx context.Context, scope string, n uint64) (uint64, []byte, error) {
+func (m *memory) load(ctx context.Context, scope string, n uint64, _ string) (uint64, record, error) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if err := ctx.Err(); err != nil {
-		return 0, nil, err
-	}
 	log := m.log[scope]
+	m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return 0, record{}, err
+	}
 	if n == 0 {
 		n = uint64(len(log))
 	}
 	if n == 0 || n > uint64(len(log)) {
-		return 0, nil, nil
+		return 0, record{}, nil
 	}
-	return n, log[n-1], nil
+	rec, err := decode(log[n-1])
+	return n, rec, err
 }
 
 // append serializes the version check with the write, leaving old views intact.
-func (m *memory) append(ctx context.Context, scope string, n uint64, data []byte) error {
+func (m *memory) append(ctx context.Context, scope string, n uint64, _, next record) error {
+	data, _ := json.Marshal(next)
+	if len(data) > maxBytes {
+		return ErrInvalid
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {

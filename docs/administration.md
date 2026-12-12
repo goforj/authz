@@ -1,6 +1,12 @@
 # Managing roles by organization
 
-Use [authzadmin](../authzadmin) for small scopes whose roles or assignments change at runtime. A scope groups one role graph and its members under a case-sensitive key. For fixed roles, build an `authz.Access` once at startup and keep membership in your application.
+Use [authzadmin](../authzadmin) for scopes whose roles or assignments change at runtime. A scope groups one role graph and its members under a case-sensitive key. For fixed roles, build an `authz.Access` once at startup and keep membership in your application.
+
+## Single edits and batches
+
+For an independently authorized job, bind the scope and actor once with `roles := store.Scope("north").As("provisioner")`. Call `roles.CreateRole`, `Grant`, `Revoke`, `Inherit`, `Detach`, `Assign`, `Remove` or `DeleteRole` with a context and the arguments shown below. Each call reads current state and attempts one commit. Earlier calls remain committed if a later one fails. See the [scoped example](../examples/scoped/main.go).
+
+Use `Store.Apply` when several changes must succeed together or a permission check depends on the revision you read.
 
 ## Authorize an edit
 
@@ -23,21 +29,43 @@ Every accepted batch creates a revision, even if effective permissions stay the 
 
 `NewMemory()` retains all revisions for the lifetime of the store. For durable history, open a Go `database/sql` pool with your driver, then call `NewSQL(db, dialect)`. Choose `SQLite`, `MySQL` (InnoDB) or `Postgres`. The application owns the pool. The [SQLite program](../examples/integrations/persistence/main.go) uses a temporary in-memory database. Use a file for persistence across restarts.
 
-Run `store.Migrate(ctx)` with a deployment account before serving traffic. It creates [authz_revisions](../authzadmin/sql.go) if absent. It does not upgrade an existing table. The runtime account needs SELECT and INSERT. Each insert contains the full graph, assignments, actor and UTC writer timestamp. The primary key pairs scope with revision, so only one competing insert can win. Order edits by revision, since writer clocks can differ.
+Run `store.Migrate(ctx)` with a deployment account before serving traffic. The runtime account needs SELECT and INSERT, plus UPDATE on the five relationship and catalog tables. Use `authzadmin.NewSQLWithPrefix(db, authzadmin.Postgres, "billing_")` for a separate set of tables. The prefix replaces `authz_` and must match `[a-z][a-z0-9_]{0,39}`. Use a separate cache namespace per database and prefix.
 
-Use `At(ctx, scope, revision)` to inspect history and compare adjacent views. Restrict access to this data. Anyone with database write access can change the history. Authorize live actions using current data.
+| Default table | Contents |
+| --- | --- |
+| `authz_revisions` | Unique scope and revision pairs, with a format marker for new writes |
+| `authz_audit_log` | Actor and UTC writer timestamp in milliseconds for each revision |
+| `authz_roles` | Role names |
+| `authz_permissions` | Permission names in use by at least one role |
+| `authz_role_permissions` | Direct grants |
+| `authz_role_inheritance` | Child and parent roles |
+| `authz_subject_roles` | Direct member assignments |
 
-Each encoded revision is limited to 4 MiB. History grows with every edit and has no automatic cleanup. A read decodes and compiles the whole scope. Bound the number of roles, permissions and members your editors can create. For large directories, frequent edits or transactions that must also change application tables, use an [application-owned schema](../examples/integrations/administration/service.go).
+One SQL transaction claims the next revision, appends audit metadata and changes the affected rows. A row is active at revision R when `revision <= R` and `end_revision` is null or greater than R. Removing a grant closes its interval. Granting it again starts another interval. Relationship rows also preserve declaration order.
+
+Use `At(ctx, scope, revision)` to inspect history and compare adjacent views. Order edits by revision because writer clocks can differ. Restrict access to history and use current data for live authorization. Database administrators can modify records.
+
+History has no automatic cleanup. Memory stores keep complete snapshots with a 4 MiB encoded limit per revision. SQL stores keep incremental history. `Read` and `Apply` still load the whole scope. SQL `Store.Grants`, scoped `Assign` and scoped `Remove` load the role graph and just the requested member's assignments. For edits that share a transaction with other application tables, see the [application-owned schema](../examples/integrations/administration/service.go).
+
+## Upgrading snapshot storage
+
+1. Back up the database and stop all processes using the old schema. Keep the original `authz_` prefix. Changing it creates a separate empty store.
+2. Run `Migrate` once with a single migration worker. It creates missing tables and imports each legacy snapshot in revision order. The old payloads remain intact. If migration fails, correct the underlying issue and rerun it. Completed revisions have an audit row and are skipped.
+3. Compare current and historical views for representative scopes before resuming traffic. Start only upgraded processes. New revision markers cannot be decoded by the previous binary. To roll back after new writes, reconcile those writes before restoring the backup and rotate the cache namespace.
 
 ## Shared reads
 
-`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. A miss loads that exact revision and caches its grants. Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
+`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. A miss loads that exact revision and caches its grants. Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If the initiating request fails, waiters receive the error. Other processes can fill the same immutable revision independently. Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
 
 Use the primary database for revision reads. Replica lag can delay revocations. An operation that already read the old revision can finish with those grants. Recheck at the write boundary when the action requires stronger ordering. Stop on a database or cache error. For a deliberate cache bypass, read a fresh view from the authoritative store.
 
+## Comparing lookup costs
+
+Run `go -C examples/integrations test -run '^$' -bench BenchmarkGrants -benchmem ./administration` to compare a pinned check, direct SQLite reads and warm memory cache hits with 1,000 members. Set `AUTHZ_EXAMPLE_REDIS` to include warm Redis hits. The pinned benchmark excludes loading the view. Both cache cases include the revision query. A network round trip can cost more than querying local SQLite. Measure with your deployment's database and cache before choosing a store.
+
 ## Database tests
 
-Run `go -C examples/integrations test -race -count=1 -v -run '^TestStores$' ./administration` with Go 1.27, cgo and a C compiler. The [store tests](../examples/integrations/administration/stores_test.go) always exercise memory and SQLite. Supply disposable databases for the other cases. The tests create a table and leave test revisions in it.
+Run `go -C examples/integrations test -race -count=1 -v -run '^TestStores$' ./administration` with Go 1.27, cgo and a C compiler. The [store tests](../examples/integrations/administration/stores_test.go) always exercise memory and SQLite. Supply disposable databases for the other cases. The tests create tables and leave test revisions in the default schema. Migration tests create and drop their own prefixed tables.
 
 | Environment variable | Value |
 | --- | --- |

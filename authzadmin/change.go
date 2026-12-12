@@ -141,5 +141,5 @@ func merge[T ~string](old, delta []T, add bool) []T {
 	for _, v := range delta {
 		seen[v] = true
 	}
-	return slices.DeleteFunc(old, func(v T) bool { return seen[v] })
+	return slices.DeleteFunc(slices.Clone(old), func(v T) bool { return seen[v] })
 }

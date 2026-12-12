@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/goforj/authz"
@@ -21,34 +24,37 @@ const (
 	Postgres Dialect = "postgres"
 )
 
-// NewSQL borrows a database pool without opening connections or creating tables.
-// Run Store.Migrate explicitly or install the schema as an application migration.
+type database struct {
+	dialect                   Dialect
+	prefix, key, blob, suffix string
+	db                        *sql.DB
+}
+
+var prefixPattern = regexp.MustCompile("^[a-z][a-z0-9_]{0,39}$")
+
+// NewSQL borrows the caller's pool and uses the authz_ table prefix.
 func NewSQL(db *sql.DB, dialect Dialect) (*Store, error) {
-	var column, blob, suffix string
+	return NewSQLWithPrefix(db, dialect, "authz_")
+}
+
+// NewSQLWithPrefix accepts a literal lowercase SQL identifier prefix up to 40 bytes.
+// Call Migrate before serving requests. Each prefix needs a separate cache namespace.
+func NewSQLWithPrefix(db *sql.DB, dialect Dialect, prefix string) (*Store, error) {
+	if !prefixPattern.MatchString(prefix) {
+		return nil, ErrInvalid
+	}
+	d := &database{dialect: dialect, prefix: prefix, db: db}
 	switch dialect {
 	case SQLite:
-		column, blob = "TEXT", "BLOB"
+		d.key, d.blob = "TEXT", "BLOB"
 	case MySQL:
-		column, blob, suffix = "VARBINARY(256)", "MEDIUMBLOB", " ENGINE=InnoDB"
+		d.key, d.blob, d.suffix = "VARBINARY(256)", "MEDIUMBLOB", " ENGINE=InnoDB"
 	case Postgres:
-		column, blob = "TEXT COLLATE \"C\"", "BYTEA"
+		d.key, d.blob = `TEXT COLLATE "C"`, "BYTEA"
 	default:
 		return nil, errors.New("authzadmin: unsupported dialect")
 	}
-	ddl := "CREATE TABLE IF NOT EXISTS authz_revisions (scope_key " + column + " NOT NULL, revision BIGINT NOT NULL, payload " + blob + " NOT NULL, PRIMARY KEY(scope_key,revision))" + suffix
-	return &Store{&database{dialect, ddl, db}}, nil
-}
-
-type database struct {
-	dialect Dialect
-	ddl     string
-	db      *sql.DB
-}
-
-// migrate is explicit so constructing a store does not require DDL privileges.
-func (d *database) migrate(ctx context.Context) error {
-	_, err := d.db.ExecContext(ctx, d.ddl)
-	return err
+	return newStore(d), nil
 }
 
 // bind translates only the fixed statements in this package.
@@ -56,39 +62,263 @@ func (d *database) bind(q string) string {
 	if d.dialect != Postgres {
 		return q
 	}
-	for _, n := range []string{"$1", "$2", "$3"} {
-		q = strings.Replace(q, "?", n, 1)
+	parts := strings.Split(q, "?")
+	var b strings.Builder
+	b.WriteString(parts[0])
+	for i, part := range parts[1:] {
+		b.WriteString("$" + strconv.Itoa(i+1))
+		b.WriteString(part)
 	}
-	return q
+	return b.String()
 }
 
-// load uses the composite primary key for both point and latest revision reads.
-func (d *database) load(ctx context.Context, scope string, n uint64) (uint64, []byte, error) {
-	q := "SELECT revision,payload FROM authz_revisions WHERE scope_key=?"
-	args := []any{scope}
-	if n == 0 {
-		q += " ORDER BY revision DESC LIMIT 1"
-	} else {
-		q += " AND revision=?"
-		args = append(args, n)
+// migrate retains the original revision key so old and new writers cannot claim the same revision.
+func (d *database) migrate(ctx context.Context) error {
+	tables := map[string]string{
+		"revisions": "payload " + d.blob + " NOT NULL, PRIMARY KEY(scope_key,revision)",
+		"audit_log": "actor " + d.key + " NOT NULL, changed_at BIGINT NOT NULL, PRIMARY KEY(scope_key,revision)",
 	}
-	var raw []byte
+	for _, r := range relations {
+		cols := r.owner + " " + d.key + " NOT NULL"
+		pk := "scope_key," + r.owner
+		if r.target != "" {
+			cols += ", " + r.target + " " + d.key + " NOT NULL, position_index INTEGER NOT NULL"
+			pk += "," + r.target
+		}
+		tables[r.table] = cols + ", end_revision BIGINT, PRIMARY KEY(" + pk + ",revision)"
+	}
+	for name, body := range tables {
+		ddl := "CREATE TABLE IF NOT EXISTS " + d.prefix + name + " (scope_key " + d.key + " NOT NULL, revision BIGINT NOT NULL, " + body + ")" + d.suffix
+		if _, err := d.db.ExecContext(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	return d.backfill(ctx)
+}
+
+// backfill imports one legacy revision per transaction and resumes after the last committed audit row.
+func (d *database) backfill(ctx context.Context) error {
+	q := "SELECT r.scope_key,r.revision,r.payload FROM " + d.prefix + "revisions r LEFT JOIN " + d.prefix + "audit_log a ON a.scope_key=r.scope_key AND a.revision=r.revision WHERE a.revision IS NULL AND (r.scope_key>? OR (r.scope_key=? AND r.revision>?)) ORDER BY r.scope_key,r.revision LIMIT 1"
+	var scope string
+	var n uint64
+	for {
+		var raw []byte
+		err := d.db.QueryRowContext(ctx, d.bind(q), scope, scope, n).Scan(&scope, &n, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !valid(scope) || n == 0 {
+			return ErrInvalid
+		}
+		rec, err := decode(raw)
+		if err != nil {
+			return err
+		}
+		if _, err = rec.view(n); err != nil {
+			return err
+		}
+		var old record
+		if n > 1 {
+			_, old, err = d.load(ctx, scope, n-1, "")
+			if err != nil {
+				return err
+			}
+		}
+		if err = d.write(ctx, scope, n, old, rec, true); err != nil {
+			return err
+		}
+	}
+}
+
+// head reads only the newest primary key under this scope.
+func (d *database) head(ctx context.Context, scope string) (uint64, error) {
 	var rev uint64
-	err := d.db.QueryRowContext(ctx, d.bind(q), args...).Scan(&rev, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil, nil
-	}
-	return rev, raw, err
+	err := d.db.QueryRowContext(ctx, d.bind("SELECT COALESCE(MAX(revision),0) FROM "+d.prefix+"revisions WHERE scope_key=?"), scope).Scan(&rev)
+	return rev, err
 }
 
-// append makes the audit record and state one atomic insert. Concurrent writers
-// compete for the same primary key. Never retry an ambiguous write automatically.
-func (d *database) append(ctx context.Context, scope string, n uint64, raw []byte) error {
-	_, err := d.db.ExecContext(ctx, d.bind("INSERT INTO authz_revisions (scope_key,revision,payload) VALUES (?,?,?)"), scope, n, raw)
+// load pins every query to one revision, even when another writer commits between reads.
+func (d *database) load(ctx context.Context, scope string, n uint64, subject string) (uint64, record, error) {
+	var err error
+	if n == 0 {
+		n, err = d.head(ctx, scope)
+		if err != nil || n == 0 {
+			return 0, record{}, err
+		}
+	}
+	rec := record{Version: 1, Roles: map[authz.Role]role{}, Members: map[string][]authz.Role{}}
+	err = d.db.QueryRowContext(ctx, d.bind("SELECT actor,changed_at FROM "+d.prefix+"audit_log WHERE scope_key=? AND revision=?"), scope, n).Scan(&rec.Actor, &rec.Time)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, record{}, ErrNotFound
+	}
 	if err != nil {
-		if actual, _, readErr := d.load(ctx, scope, n); readErr == nil && actual == n {
+		return 0, record{}, err
+	}
+	if !valid(rec.Actor) {
+		return 0, record{}, ErrInvalid
+	}
+	for _, r := range relations {
+		if r.table == "permissions" {
+			continue
+		}
+		if err := d.readRows(ctx, scope, n, subject, r, rec); err != nil {
+			return 0, record{}, err
+		}
+	}
+	return n, rec, nil
+}
+
+// readRows limits the potentially large assignment table to one subject on grant lookups.
+func (d *database) readRows(ctx context.Context, scope string, n uint64, subject string, r relation, rec record) error {
+	fields := r.owner + ",''"
+	if r.target != "" {
+		fields = r.owner + "," + r.target
+	}
+	q := "SELECT " + fields + " FROM " + d.prefix + r.table + " WHERE scope_key=? AND revision<=? AND (end_revision IS NULL OR end_revision>?)"
+	args := []any{scope, n, n}
+	if subject != "" && r.table == "subject_roles" {
+		q += " AND subject_key=?"
+		args = append(args, subject)
+	}
+	if r.target != "" {
+		q += " ORDER BY " + r.owner + ",position_index"
+	}
+	rows, err := d.db.QueryContext(ctx, d.bind(q), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner, target string
+		if err = rows.Scan(&owner, &target); err != nil {
+			return err
+		}
+		name := authz.Role(owner)
+		def, ok := rec.Roles[name]
+		switch r.table {
+		case "roles":
+			rec.Roles[name] = role{}
+		case "subject_roles":
+			rec.Members[owner] = append(rec.Members[owner], authz.Role(target))
+		default:
+			if !ok {
+				return ErrInvalid
+			}
+			if r.table == "role_permissions" {
+				def.Grants = append(def.Grants, authz.Permission(target))
+			} else {
+				def.Parents = append(def.Parents, authz.Role(target))
+			}
+			rec.Roles[name] = def
+		}
+	}
+	return rows.Err()
+}
+
+// append classifies a lost revision race after the transaction has released its connection.
+func (d *database) append(ctx context.Context, scope string, n uint64, before, after record) error {
+	err := d.write(ctx, scope, n, before, after, false)
+	if err != nil {
+		if actual, readErr := d.head(ctx, scope); readErr == nil && actual >= n {
 			return authz.ErrConflict
 		}
 	}
 	return err
+}
+
+// write commits the revision claim, audit metadata and changed relationships together.
+func (d *database) write(ctx context.Context, scope string, n uint64, before, after record, legacy bool) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !legacy {
+		q := "INSERT INTO " + d.prefix + "revisions (scope_key,revision,payload) VALUES (?,?,?)"
+		if _, err = tx.ExecContext(ctx, d.bind(q), scope, n, []byte("v2")); err != nil {
+			return err
+		}
+	}
+	q := "INSERT INTO " + d.prefix + "audit_log (scope_key,revision,actor,changed_at) VALUES (?,?,?,?)"
+	if _, err = tx.ExecContext(ctx, d.bind(q), scope, n, after.Actor, after.Time); err != nil {
+		return err
+	}
+	prev, next := facts(before), facts(after)
+	for f, pos := range prev {
+		if i, ok := next[f]; ok && i == pos {
+			delete(next, f)
+			continue
+		}
+		r := relations[f.kind]
+		q = "UPDATE " + d.prefix + r.table + " SET end_revision=? WHERE scope_key=? AND " + r.owner + "=? AND end_revision IS NULL"
+		args := []any{n, scope, f.owner}
+		if r.target != "" {
+			q += " AND " + r.target + "=?"
+			args = append(args, f.target)
+		}
+		if _, err = tx.ExecContext(ctx, d.bind(q), args...); err != nil {
+			return err
+		}
+	}
+	for f, pos := range next {
+		r := relations[f.kind]
+		cols, marks, args := r.owner, "?", []any{scope, n, f.owner}
+		if r.target != "" {
+			cols += "," + r.target + ",position_index"
+			marks += ",?,?"
+			args = append(args, f.target, pos)
+		}
+		q = fmt.Sprintf("INSERT INTO %s%s (scope_key,revision,%s) VALUES (?,?,%s)", d.prefix, r.table, cols, marks)
+		if _, err = tx.ExecContext(ctx, d.bind(q), args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type relation struct{ table, owner, target string }
+
+const (
+	roleName = iota
+	permissionName
+	grant
+	parentRole
+	assignment
+)
+
+var relations = []relation{
+	roleName:       {"roles", "role_key", ""},
+	permissionName: {"permissions", "permission_key", ""},
+	grant:          {"role_permissions", "role_key", "permission_key"},
+	parentRole:     {"role_inheritance", "role_key", "parent_key"},
+	assignment:     {"subject_roles", "subject_key", "role_key"},
+}
+
+type fact struct {
+	kind          int
+	owner, target string
+}
+
+// facts retains declaration order because it breaks ties between equal-length grant paths.
+func facts(rec record) map[fact]int {
+	out := make(map[fact]int)
+	for name, def := range rec.Roles {
+		out[fact{roleName, string(name), ""}] = 0
+		for i, p := range def.Grants {
+			out[fact{permissionName, string(p), ""}] = 0
+			out[fact{grant, string(name), string(p)}] = i
+		}
+		for i, p := range def.Parents {
+			out[fact{parentRole, string(name), string(p)}] = i
+		}
+	}
+	for subject, roles := range rec.Members {
+		for i, r := range roles {
+			out[fact{assignment, subject, string(r)}] = i
+		}
+	}
+	return out
 }

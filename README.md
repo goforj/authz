@@ -68,7 +68,7 @@ This library is under development. Pin the resolved commit in your module while 
 | Permission names | [Resource, Permission](#resource--permission) · [ValidatePermissions, ValidateRoles, Check](#validatepermissions--validateroles--check) |
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Diagnostics | [Explain](#explain) |
-| Administration | [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, CachedGrants](#newsql--migrate--cachedgrants) |
+| Administration | [Scope, As, CreateRole, Assign](#scope--as--createrole--assign) · [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, CachedGrants](#newsql--migrate--cachedgrants) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
@@ -387,7 +387,36 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 ## Role administration
 
-Use [authzadmin](docs/administration.md) when each organization manages its own roles. A single edit can change permissions, inheritance and membership together. Each successful edit saves a complete revision. This works best for small organizations with occasional edits.
+Use [authzadmin](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
+
+### Scope · As · CreateRole · Assign
+
+A provisioning job can make one change at a time. Each call commits independently. `As` records the actor. Your application checks their authority.
+
+```go
+const (
+	editor  authz.Role       = "editor"
+	publish authz.Permission = "article:publish"
+)
+ctx := context.Background()
+store := authzadmin.NewMemory()
+north := store.Scope("north")
+roles := north.As("provisioner")
+if err := roles.CreateRole(ctx, editor, publish); err != nil {
+	log.Fatal(err)
+}
+if err := roles.Assign(ctx, "alice", editor); err != nil {
+	log.Fatal(err)
+}
+view, err := north.Read(ctx)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Can publish:", view.Allows("alice", publish))
+// Can publish: true
+```
+
+For edits that depend on the actor's current permissions, pass the revision you authorized to `Apply` instead.
 
 ### NewMemory · Apply · At
 
@@ -430,7 +459,7 @@ Authenticate the editor and check which changes they can make before calling `Ap
 
 ### NewSQL · Migrate · CachedGrants
 
-Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` once during setup. The [SQLite example](examples/integrations/persistence/main.go) shows how to read grants through a memory cache. Swap in the Redis store below to share reads across processes. Each lookup still checks the database revision.
+Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers. The [SQLite example](examples/integrations/persistence/main.go) shows how to read grants through a memory cache. Swap in the Redis store below to share reads across processes. Each lookup still checks the database revision.
 
 ## Memory and Redis
 
@@ -557,6 +586,7 @@ Run these commands from the repository root. The examples use synthetic identiti
 - [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision. Run `go -C examples/management run .`
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation. Run `go -C examples/policy run .`
 - [`quickstart`](examples/quickstart/main.go) checks a member's inherited permissions. Run `go -C examples/quickstart run .`
+- [`scoped`](examples/scoped/main.go) provisions a role and assigns it within one organization. Run `go -C examples/scoped run .`
 - [`web`](examples/web/main.go) exercises a protected HTTP handler without opening a port. Run `go -C examples/web run .`
 
 ## Development

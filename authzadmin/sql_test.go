@@ -12,55 +12,96 @@ import (
 	"github.com/goforj/authz"
 )
 
-// script supplies deterministic database failures and competing writes without a server.
+// script emulates one connection with injectable failures at each SQL boundary.
 type script struct {
 	driver.Conn
-	data      []byte
-	fail      error
-	duplicate bool
+	fail               string
+	head               int64
+	legacy             []driver.Value
+	actor              string
+	missing, orphan    bool
+	commits, rollbacks int
 }
 
-// Connect shares the test's scripted state across sequential calls.
+var outage = errors.New("offline")
+
+// Connect shares scripted state across sequential operations.
 func (s *script) Connect(context.Context) (driver.Conn, error) { return s, nil }
 
-// Driver is unused by the connector-based test pool.
+// Driver is unused by the connector pool.
 func (s *script) Driver() driver.Driver { return nil }
 
-// Close leaves the test data available for assertions.
+// Close leaves test assertions available.
 func (s *script) Close() error { return nil }
 
-// ExecContext can simulate a competing insert before the caller receives an error.
-func (s *script) ExecContext(_ context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
-	if strings.HasPrefix(q, "INSERT") && (s.fail == nil || s.duplicate) {
-		s.data = args[2].Value.([]byte)
+// Begin models a pool failure before a revision is claimed.
+func (s *script) Begin() (driver.Tx, error) {
+	if s.fail == "begin" {
+		return nil, outage
 	}
-	return driver.RowsAffected(1), s.fail
+	return s, nil
 }
 
-// QueryContext supplies the newest revision or an empty result.
+// Commit records the transaction boundary.
+func (s *script) Commit() error { s.commits++; return nil }
+
+// Rollback counts discarded edits.
+func (s *script) Rollback() error { s.rollbacks++; return nil }
+
+// ExecContext faults individual steps of the migration or transaction.
+func (s *script) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
+	if s.fail != "" && strings.Contains(q, s.fail) {
+		return nil, outage
+	}
+	return driver.RowsAffected(1), nil
+}
+
+// QueryContext returns a graph and optional legacy record for a single scope.
 func (s *script) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
-	if strings.Contains(q, "MAX(") {
-		return &row{fields: []string{"revision"}, values: []driver.Value{int64(1)}}, nil
+	if s.fail != "" && strings.Contains(q, s.fail) {
+		return nil, outage
 	}
-	r := &row{fields: []string{"revision", "payload"}}
-	if s.data != nil {
-		r.values = []driver.Value{int64(1), s.data}
+	switch {
+	case strings.Contains(q, "LEFT JOIN"):
+		values := s.legacy
+		s.legacy = nil
+		return &row{3, values}, nil
+	case strings.Contains(q, "MAX("):
+		return &row{1, []driver.Value{s.head}}, nil
+	case strings.Contains(q, "SELECT actor"):
+		if s.missing {
+			return &row{2, nil}, nil
+		}
+		return &row{2, []driver.Value{s.actor, int64(123)}}, nil
+	case strings.Contains(q, "authz_roles"):
+		if s.orphan {
+			return &row{2, nil}, nil
+		}
+		if s.fail == "scan" {
+			return &row{2, []driver.Value{nil, ""}}, nil
+		}
+		return &row{2, []driver.Value{"editor", ""}}, nil
+	case strings.Contains(q, "role_permissions"):
+		return &row{2, []driver.Value{"editor", "read"}}, nil
+	case strings.Contains(q, "role_inheritance"):
+		return &row{2, []driver.Value{"editor", "viewer"}}, nil
+	default:
+		return &row{2, []driver.Value{"alice", "editor"}}, nil
 	}
-	return r, nil
 }
 
 type row struct {
-	fields []string
+	count  int
 	values []driver.Value
 }
 
-// Columns describes the result to database/sql.
-func (r *row) Columns() []string { return r.fields }
+// Columns supplies the expected scan width.
+func (r *row) Columns() []string { return make([]string, r.count) }
 
-// Close has no underlying cursor to release.
+// Close releases the synthetic cursor.
 func (r *row) Close() error { return nil }
 
-// Next emits at most one row per query.
+// Next emits at most one row.
 func (r *row) Next(dst []driver.Value) error {
 	if r.values == nil {
 		return io.EOF
@@ -70,48 +111,111 @@ func (r *row) Next(dst []driver.Value) error {
 	return nil
 }
 
-// TestSQL covers query binding and the difference between a competing writer and an outage.
+// TestSQL verifies binding, prefix safety, row assembly and failure propagation.
 func TestSQL(t *testing.T) {
 	ctx := context.Background()
-	fake := &script{}
+	fake := &script{actor: "pat", head: 1}
 	db := sql.OpenDB(fake)
 	defer db.Close()
 	if _, err := NewSQL(db, "unknown"); err == nil {
-		t.Fatal("unknown dialect")
+		t.Fatal("dialect")
+	}
+	for _, p := range []string{"", "a.b", "a;", "0table", "A", strings.Repeat("a", 41)} {
+		if _, err := NewSQLWithPrefix(db, SQLite, p); err != ErrInvalid {
+			t.Fatal(p)
+		}
 	}
 	for _, dialect := range []Dialect{SQLite, MySQL, Postgres} {
-		fake.data = nil
-		fake.fail = nil
-		fake.duplicate = false
 		s, err := NewSQL(db, dialect)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Migrate(ctx); err != nil {
+		if err = s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
 		d := s.backend.(*database)
-		if strings.Contains(d.bind("?,?,?"), "$3") != (dialect == Postgres) {
+		if strings.Contains(d.bind("?,?,?,?,?"), "$5") != (dialect == Postgres) {
 			t.Fatal("binding")
 		}
-		fake.fail = errors.New("unavailable")
-		if _, err := s.Apply(ctx, "org", "actor", 0, Create("r")); err != fake.fail {
+		n, rec, err := d.load(ctx, "north", 0, "alice")
+		if err != nil || n != 1 || rec.Roles["editor"].Grants[0] != "read" || rec.Roles["editor"].Parents[0] != "viewer" || rec.Members["alice"][0] != "editor" {
+			t.Fatal(rec, err)
+		}
+		if err = d.append(ctx, "north", 2, rec, rec); err != nil {
 			t.Fatal(err)
 		}
-		fake.duplicate = true
-		if _, err := s.Apply(ctx, "org", "actor", 0, Create("r")); err != authz.ErrConflict {
+		if err = d.append(ctx, "north", 2, record{}, rec); err != nil {
 			t.Fatal(err)
 		}
-		fake.data = nil
-		fake.fail = nil
-		if _, err := s.Apply(ctx, "org", "actor", 0, Create("r")); err != nil {
+		if err = d.append(ctx, "north", 2, rec, record{}); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := d.head(ctx, "org"); n != 1 || err != nil {
-			t.Fatal(n, err)
+	}
+	s, _ := NewSQL(db, SQLite)
+	d := s.backend.(*database)
+	for _, step := range []string{"MAX(", "SELECT actor", "FROM authz_roles", "scan"} {
+		fake.fail = step
+		if _, err := s.Read(ctx, "north"); err == nil {
+			t.Fatal(step)
 		}
-		if v, err := s.At(ctx, "org", 1); err != nil || v.Actor() != "actor" {
-			t.Fatal(err)
+	}
+	fake.fail = ""
+	fake.orphan = true
+	if _, err := s.Read(ctx, "north"); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	fake.orphan = false
+	fake.actor = ""
+	if _, err := s.Read(ctx, "north"); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	fake.actor = "pat"
+	fake.missing = true
+	if _, err := s.At(ctx, "north", 1); err != ErrNotFound {
+		t.Fatal(err)
+	}
+	fake.missing = false
+	rec := record{Roles: map[authz.Role]role{"a": {}}}
+	for _, step := range []string{"begin", "INSERT INTO authz_revisions", "INSERT INTO authz_audit_log", "UPDATE", "INSERT INTO authz_roles"} {
+		fake.fail = step
+		if err := d.append(ctx, "north", 2, record{Roles: map[authz.Role]role{"b": {}}}, rec); err != outage {
+			t.Fatal(step, err)
 		}
+	}
+	if fake.rollbacks != 4 {
+		t.Fatal(fake.rollbacks)
+	}
+	fake.fail = "INSERT INTO authz_revisions"
+	if err := d.append(ctx, "north", 1, record{}, rec); err != authz.ErrConflict {
+		t.Fatal(err)
+	}
+}
+
+// TestBackfill rejects damaged history and never publishes a failed import.
+func TestBackfill(t *testing.T) {
+	ctx := context.Background()
+	fake := &script{actor: "pat"}
+	db := sql.OpenDB(fake)
+	defer db.Close()
+	s, _ := NewSQL(db, SQLite)
+	good := `{"Version":1,"Actor":"a","Time":1,"Roles":{},"Members":{}}`
+	for _, tc := range []struct {
+		fail, scope, raw string
+		n                int64
+	}{
+		{"CREATE TABLE", "a", good, 1}, {"LEFT JOIN", "a", good, 1}, {"", " ", good, 1}, {"", "a", "{", 1},
+		{"", "a", `{"Version":1,"Actor":"a","Time":1,"Roles":{},"Members":{"x":["r"]}}`, 1},
+		{"SELECT actor", "a", good, 2}, {"INSERT INTO authz_audit_log", "a", good, 1},
+	} {
+		fake.fail = tc.fail
+		fake.legacy = []driver.Value{tc.scope, tc.n, []byte(tc.raw)}
+		if err := s.Migrate(ctx); err == nil {
+			t.Fatal(tc)
+		}
+	}
+	fake.fail = ""
+	fake.legacy = []driver.Value{"north", int64(2), []byte(good)}
+	if err := s.Migrate(ctx); err != nil || fake.commits != 1 {
+		t.Fatal(err, fake.commits)
 	}
 }

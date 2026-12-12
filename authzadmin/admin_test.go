@@ -228,3 +228,50 @@ func TestCacheFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryRestart keeps a previous process's grants out of a new in-memory history.
+func TestMemoryRestart(t *testing.T) {
+	ctx := context.Background()
+	cache := testCache{data: map[string][]byte{}}
+	directory, err := authzcache.New(cache, "deployment", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := fmt.Sprintf("%0256d", 1)
+	before, after := NewMemory(), NewMemory()
+	if _, err = before.Apply(ctx, scope, "setup", 0, Create("member", "publish"), Assign("alice", "member")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = after.Apply(ctx, scope, "setup", 0, Create("member", "read"), Assign("alice", "member")); err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []*Store{before, after, before, after} {
+		g, err := store.CachedGrants(ctx, directory, scope, "alice")
+		if err != nil || g.Can("publish") != (store == before) || g.Can("read") != (store == after) {
+			t.Fatalf("wrong history at revision 1: %v, %v", g.Permissions(), err)
+		}
+	}
+	if len(cache.data) != 2 {
+		t.Fatal("expected two isolated entries", len(cache.data))
+	}
+}
+
+// TestCatalogOrder keeps exports comparable when the same revision is loaded again.
+func TestCatalogOrder(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemory()
+	initial, err := store.Apply(ctx, "north", "setup", 0, Create("writer", "write", "read"), Create("admin", "delete", "write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := initial.Permissions()
+	for range 10 {
+		view, err := store.At(ctx, "north", initial.Revision())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := view.Catalog().Permissions; !slices.Equal(got, want) {
+			t.Fatalf("export %v, inventory %v", got, want)
+		}
+	}
+}

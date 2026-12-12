@@ -148,6 +148,9 @@ func TestSQL(t *testing.T) {
 		if err = s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
+		if got := s.cacheScope("north"); got != "north" {
+			t.Fatal("SQL cache scope changed", got)
+		}
 		d := s.backend.(*database)
 		if strings.Contains(d.bind("?,?,?,?,?"), "$5") != (dialect == Postgres) {
 			t.Fatal("binding")

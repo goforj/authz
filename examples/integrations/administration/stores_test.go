@@ -88,6 +88,23 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	if err != nil || !prior.Can("read") {
 		t.Fatal("cold lookup", err)
 	}
+	// A durable source shares grants across pools. A new memory history
+	// must never inherit permissions just because it reuses revision one.
+	if a != b {
+		cached, err := directory.Grants(ctx, scope, "alice", 1)
+		if err != nil || !cached.Can("read") {
+			t.Fatal("shared SQL entry", err)
+		}
+	} else {
+		restarted := authzadmin.NewMemory()
+		if _, err := restarted.Apply(ctx, scope, "setup", 0, authzadmin.Create("viewer")); err != nil {
+			t.Fatal(err)
+		}
+		g, err := restarted.CachedGrants(ctx, directory, scope, "alice")
+		if err != nil || g.Can("read") {
+			t.Fatal("reused previous memory history", err)
+		}
+	}
 	other, err := b.Read(ctx, "n"+scope[1:])
 	if err != nil || other.Revision() != 0 {
 		t.Fatal("scope collision", err)
@@ -127,6 +144,9 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	old, err := fresh.At(ctx, scope, 1)
 	if err != nil || old.Actor() != "pat" || !old.Allows("alice", "read") {
 		t.Fatal("audit", err)
+	}
+	if !slices.Equal(old.Catalog().Permissions, old.Permissions()) {
+		t.Fatal("unstable catalog order")
 	}
 	if old.Scope() != scope || current.Scope() != scope || other.Scope() == scope || len(other.Subjects()) != 0 {
 		t.Fatal("report scope")

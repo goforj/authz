@@ -6,6 +6,7 @@ package authzadmin
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -87,8 +88,12 @@ func (v View) ChangedAt() time.Time { return time.UnixMilli(v.data.Time).UTC() }
 // Roles returns an independent copy of the member's direct assignments.
 func (v View) Roles(subject string) []authz.Role { return slices.Clone(v.data.Members[subject]) }
 
-// Catalog returns a detached copy of the effective grants for an administration UI.
-func (v View) Catalog() authz.Catalog { return v.snapshot.Catalog() }
+// Catalog returns a detached copy with permission keys sorted as in Permissions.
+func (v View) Catalog() authz.Catalog {
+	c := v.snapshot.Catalog()
+	slices.Sort(c.Permissions)
+	return c
+}
 
 // Direct returns a role's own permissions and parents without flattening inheritance.
 func (v View) Direct(r authz.Role) ([]authz.Permission, []authz.Role, bool) {
@@ -233,12 +238,16 @@ func (s *Store) publish(ctx context.Context, scope, actor string, old View, chan
 }
 
 type memory struct {
-	mu  sync.RWMutex
-	log map[string][][]byte
+	instance string
+	mu       sync.RWMutex
+	log      map[string][][]byte
 }
 
 // NewMemory starts an isolated store. Its history lasts until the store is discarded.
-func NewMemory() *Store { return newStore(&memory{log: make(map[string][][]byte)}) }
+// Each instance has its own cache identity because revision numbers restart at one.
+func NewMemory() *Store {
+	return newStore(&memory{instance: rand.Text(), log: make(map[string][][]byte)})
+}
 
 // migrate preserves cancellation behavior for applications using interchangeable stores.
 func (m *memory) migrate(ctx context.Context) error { return ctx.Err() }

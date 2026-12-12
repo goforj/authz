@@ -23,7 +23,7 @@ Use `Store.Apply` when several changes must succeed together or a permission che
 | `Inherit`, `Detach` | Edit the child's parents. Create referenced roles first. A cycle in the final graph rejects the whole batch. |
 | `Assign`, `Remove` | Edit a member's direct roles in this scope. Removing the last assignment leaves the member with no grants. |
 
-Every accepted batch creates a revision, even if effective permissions stay the same. Use `View.Direct` to populate an editor. `Catalog` flattens the graph and loses the distinction between direct and inherited grants. `Roles` returns direct assignments. Use `Allows`, `Grants` and `Explain` on the same view for consistent results within an operation.
+Every accepted batch creates a revision, even if effective permissions stay the same. Use `View.Direct` to populate an editor. `Catalog` returns effective grants with the permission list sorted in the same order as `Permissions`. It flattens the graph and loses the distinction between direct and inherited grants. `Roles` returns direct assignments. Use `Allows`, `Grants` and `Explain` on the same view for consistent results within an operation.
 
 ## Access reports
 
@@ -85,6 +85,10 @@ For edits that share a transaction with other application tables, see the [appli
 3. Compare current and historical views for representative scopes before resuming traffic. Start only upgraded processes. New revision markers cannot be decoded by the previous binary. To roll back after new writes, reconcile those writes before restoring the backup and rotate the cache namespace.
 
 ## Shared reads
+
+Each `NewMemory()` store starts its own history at revision zero. Its cached grants are private to that instance, even if the cache survives a restart. A new store ignores entries from older instances and earlier library versions. Those entries expire normally. Use `CachedGrants` to populate the cache for memory stores. A direct `Directory.PutGrants` call with the plain scope key cannot seed these private entries.
+
+For shared authorization across processes, connect each process to the same SQL database and table prefix, then use the same cache namespace. Redis alone cannot synchronize independent in-memory histories.
 
 `CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup. Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If the initiating request fails, waiters receive the error. Other processes can fill the same immutable revision independently. Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
 

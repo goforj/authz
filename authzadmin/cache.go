@@ -2,13 +2,27 @@ package authzadmin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
 )
 
+// cacheScope isolates independent memory histories, even after a restart with
+// the same Redis namespace. Hashing keeps a 256-byte scope within the key limit.
+// SQL replicas use the original scope so existing shared entries stay readable.
+func (s *Store) cacheScope(scope string) string {
+	if m, ok := s.backend.(*memory); ok {
+		digest := sha256.Sum256([]byte(m.instance + "\x00" + scope))
+		return hex.EncodeToString(digest[:])
+	}
+	return scope
+}
+
 // CachedGrants reads the authoritative scope revision before consulting the
-// directory. Give each database a distinct namespace and rotate it on restore.
+// directory. Memory stores isolate their entries by instance. Give each SQL
+// database and table prefix a distinct namespace and rotate it on restore.
 // Only an exact authzcache.ErrMiss triggers a fill. Wrapped or joined failures
 // propagate without falling back to an older revision.
 func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
@@ -19,7 +33,7 @@ func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Director
 	if err != nil || rev == 0 {
 		return authz.Grants{}, err
 	}
-	grants, err := directory.Grants(ctx, scope, subject, rev)
+	grants, err := directory.Grants(ctx, s.cacheScope(scope), subject, rev)
 	if err != authzcache.ErrMiss {
 		return grants, err
 	}
@@ -56,7 +70,8 @@ type fill struct {
 // fill rechecks the cache in case another request completed between the miss and registration.
 func (s *Store) fill(ctx context.Context, key fillKey) (authz.Grants, error) {
 	directory, scope, subject, rev := key.directory, key.scope, key.subject, key.revision
-	grants, err := directory.Grants(ctx, scope, subject, rev)
+	cacheScope := s.cacheScope(scope)
+	grants, err := directory.Grants(ctx, cacheScope, subject, rev)
 	if err != authzcache.ErrMiss {
 		return grants, err
 	}
@@ -65,7 +80,7 @@ func (s *Store) fill(ctx context.Context, key fillKey) (authz.Grants, error) {
 		return authz.Grants{}, err
 	}
 	grants = view.Grants(subject)
-	if err := directory.PutGrants(ctx, scope, subject, rev, grants); err != nil {
+	if err := directory.PutGrants(ctx, cacheScope, subject, rev, grants); err != nil {
 		return authz.Grants{}, err
 	}
 	return grants, nil

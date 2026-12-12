@@ -62,7 +62,7 @@ Run `store.Migrate(ctx)` with a deployment account before serving traffic. The r
 | `authz_role_inheritance` | Child and parent roles |
 | `authz_subject_roles` | Direct member assignments |
 
-One SQL transaction claims the next revision, appends audit metadata and changes the affected rows. A row is active at revision R when `revision <= R` and `end_revision` is null or greater than R. Removing a grant closes its interval. Granting it again starts another interval. Relationship rows also preserve declaration order.
+One SQL transaction claims the next revision, appends audit metadata and changes the affected rows. The SQL driver must report affected row counts. Each insert or update must affect exactly one row. If a trigger skips a write, the store rolls back the entire edit. A row is active at revision R when `revision <= R` and `end_revision` is null or greater than R. Removing a grant closes its interval. Granting it again starts another interval. Relationship rows also preserve declaration order.
 
 Use `At(ctx, scope, revision)` to inspect history and compare adjacent views. Order edits by revision because writer clocks can differ. Restrict access to history and use current data for live authorization. Database administrators can modify records.
 

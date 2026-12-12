@@ -34,10 +34,7 @@ func Bind[A, T any](resolve func(context.Context) (A, bool), policy func(context
 			return results, nil
 		}
 		for i, t := range targets {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			err := policy(ctx, actor, t)
+			err := evaluate(ctx, policy, actor, t)
 			if err != nil && !Refused(err) {
 				return nil, err
 			}
@@ -50,7 +47,7 @@ func Bind[A, T any](resolve func(context.Context) (A, bool), policy func(context
 		if !ok {
 			return ErrUnauthenticated
 		}
-		return policy(ctx, actor, t)
+		return evaluate(ctx, policy, actor, t)
 	}
 	return Rule[T]{check: check, batch: batch}
 }

@@ -26,3 +26,19 @@ func TestMiddleware(t *testing.T) {
 		}
 	}
 }
+
+// TestCanceledPolicy ensures a request canceled during authorization never reaches a write handler.
+func TestCanceledPolicy(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rule := authz.Bind(func(context.Context) (int, bool) { return 1, true }, func(context.Context, int, *http.Request) error {
+		cancel()
+		return nil
+	})
+	response := httptest.NewRecorder()
+	handler := Require(rule, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler ran after cancellation") }))
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, "POST", "/", nil))
+	if response.Code != http.StatusInternalServerError {
+		t.Fatal(response.Code)
+	}
+}

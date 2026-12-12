@@ -248,3 +248,46 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 		t.Fatal("partial audit", err)
 	}
 }
+
+// TestIgnoredWrite checks that a database silently skipping a write cannot
+// publish an audit entry or make a revocation appear to have succeeded.
+func TestIgnoredWrite(t *testing.T) {
+	for _, tc := range []struct{ table, op string }{
+		{"revisions", "INSERT"}, {"audit_log", "INSERT"}, {"subject_roles", "UPDATE"}, {"role_permissions", "INSERT"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := sql.Open("sqlite3", ":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = store.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.Apply(ctx, "north", "pat", 0, authzadmin.Create("viewer", "read"), authzadmin.Assign("alice", "viewer")); err != nil {
+				t.Fatal(err)
+			}
+			q := "CREATE TRIGGER skip_write BEFORE " + tc.op + " ON authz_" + tc.table + " BEGIN SELECT RAISE(IGNORE); END"
+			if _, err = db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.Apply(ctx, "north", "pat", 1, authzadmin.Remove("alice", "viewer"), authzadmin.Grant("viewer", "export"))
+			if err == nil {
+				t.Error("store reported success for an ignored write")
+			}
+			view, err := store.Read(ctx, "north")
+			if err != nil || view.Revision() != 1 || !view.Allows("alice", "read") || view.Allows("alice", "export") {
+				t.Fatal("unexpected state", view.Revision(), view.Roles("alice"), err)
+			}
+			if _, err = store.At(ctx, "north", 2); err != authzadmin.ErrNotFound {
+				t.Fatal("unexpected history", err)
+			}
+		})
+	}
+}

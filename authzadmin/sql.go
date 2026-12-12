@@ -223,6 +223,23 @@ func (d *database) append(ctx context.Context, scope string, n uint64, before, a
 	return d.write(ctx, scope, n, before, after, false)
 }
 
+// execOne rejects silently skipped writes and overlapping active rows before
+// the transaction can publish an audit entry for an edit that did not happen.
+func execOne(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("authzadmin: expected one affected row, got %d", n)
+	}
+	return nil
+}
+
 // write commits the revision claim, audit metadata and changed relationships together.
 func (d *database) write(ctx context.Context, scope string, n uint64, before, after record, legacy bool) error {
 	tx, err := d.db.BeginTx(ctx, nil)
@@ -232,7 +249,7 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 	defer tx.Rollback()
 	if !legacy {
 		q := "INSERT INTO " + d.prefix + "revisions (scope_key,revision,payload) VALUES (?,?,?)"
-		if _, err = tx.ExecContext(ctx, d.bind(q), scope, n, []byte("v2")); err != nil {
+		if err = execOne(ctx, tx, d.bind(q), scope, n, []byte("v2")); err != nil {
 			// Release the connection before checking for a competing insert.
 			// After Commit, a visible revision could instead be our own write.
 			tx.Rollback()
@@ -243,7 +260,7 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 		}
 	}
 	q := "INSERT INTO " + d.prefix + "audit_log (scope_key,revision,actor,changed_at) VALUES (?,?,?,?)"
-	if _, err = tx.ExecContext(ctx, d.bind(q), scope, n, after.Actor, after.Time); err != nil {
+	if err = execOne(ctx, tx, d.bind(q), scope, n, after.Actor, after.Time); err != nil {
 		return err
 	}
 	prev, next := facts(before), facts(after)
@@ -259,7 +276,7 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 			q += " AND " + r.target + "=?"
 			args = append(args, f.target)
 		}
-		if _, err = tx.ExecContext(ctx, d.bind(q), args...); err != nil {
+		if err = execOne(ctx, tx, d.bind(q), args...); err != nil {
 			return err
 		}
 	}
@@ -272,7 +289,7 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 			args = append(args, f.target, pos)
 		}
 		q = fmt.Sprintf("INSERT INTO %s%s (scope_key,revision,%s) VALUES (?,?,%s)", d.prefix, r.table, cols, marks)
-		if _, err = tx.ExecContext(ctx, d.bind(q), args...); err != nil {
+		if err = execOne(ctx, tx, d.bind(q), args...); err != nil {
 			return err
 		}
 	}

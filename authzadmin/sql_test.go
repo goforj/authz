@@ -60,6 +60,14 @@ func (s *script) ExecContext(_ context.Context, q string, _ []driver.NamedValue)
 	if s.fail != "" && strings.Contains(q, s.fail) {
 		return nil, outage
 	}
+	switch s.fail {
+	case "skipped":
+		return driver.RowsAffected(0), nil
+	case "overlap":
+		return driver.RowsAffected(2), nil
+	case "unavailable":
+		return driver.ResultNoRows, nil
+	}
 	return driver.RowsAffected(1), nil
 }
 
@@ -270,5 +278,24 @@ func TestCommitFailure(t *testing.T) {
 	fake.fail = "INSERT INTO authz_revisions"
 	if err = store.backend.append(ctx, "north", 1, record{}, record{}); err != authz.ErrConflict {
 		t.Fatal("claim", err)
+	}
+}
+
+// TestWriteCount requires evidence of exactly one changed row before commit.
+func TestWriteCount(t *testing.T) {
+	for _, step := range []string{"skipped", "overlap", "unavailable"} {
+		t.Run(step, func(t *testing.T) {
+			fake := &script{fail: step}
+			db := sql.OpenDB(fake)
+			defer db.Close()
+			store, err := NewSQL(db, SQLite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.Apply(context.Background(), "north", "pat", 0, Create("viewer"))
+			if err == nil || fake.commits != 0 || fake.rollbacks != 1 {
+				t.Fatal(err, fake.commits, fake.rollbacks)
+			}
+		})
 	}
 }

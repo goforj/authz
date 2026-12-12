@@ -18,7 +18,7 @@ For [managed roles](administration.md), use `View.Explain` to include the scope'
 | Concealed target | ErrHidden | false, nil | 404 |
 | Other error | Original error | false, error | 500 |
 
-The resolver reads a verified actor. Missing identity skips the policy. A canceled context at entry skips both callbacks. Pass the context to any later I/O. An uninitialized rule fails, and binding a nil callback panics at construction. Refused recognizes the three sentinel errors through ordinary single-error wrapping. A joined error remains an operational failure, including when it contains a denial. Never continue after a non-nil Require result.
+The resolver reads a verified actor. Missing identity skips the policy. A canceled context at entry skips both callbacks. Rules and policy combinators check for cancellation before and after each policy callback. Cancellation during a check discards approvals and batch results. An operational error returned by the callback takes precedence. Pass the context to any later I/O. An uninitialized rule fails, and binding a nil callback panics at construction. Refused recognizes the three sentinel errors through ordinary single-error wrapping. A joined error remains an operational failure, including when it contains a denial. Never continue after a non-nil Require result.
 
 Authenticate before applying HTTP middleware. Check the loaded record in the service. Use the same missing-record response for concealed and absent resources. Apply visibility filters before counts, pagination and exports. A worker executing on behalf of a user must resolve their current membership and load the current record. For concurrent edits, check the owner or version again in the write condition.
 

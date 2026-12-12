@@ -102,3 +102,48 @@ func TestCanMany(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestCanceledDecision prevents a final callback from approving a canceled operation.
+func TestCanceledDecision(t *testing.T) {
+	resolve := func(context.Context) (int, bool) { return 1, true }
+	for _, name := range []string{"all", "any", "not", "single", "batch", "resolver"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			permit := func(context.Context, int, int) error { cancel(); return nil }
+			var err error
+			switch name {
+			case "all":
+				err = All(permit)(ctx, 1, 2)
+			case "any":
+				err = Any(permit)(ctx, 1, 2)
+			case "not":
+				err = Not(func(context.Context, int, int) error { cancel(); return ErrDenied })(ctx, 1, 2)
+			case "single":
+				err = Bind(resolve, permit).Require(ctx, 2)
+			case "batch":
+				var got []bool
+				got, err = Bind(resolve, permit).CanMany(ctx, []int{2})
+				if got != nil {
+					t.Errorf("published batch %v", got)
+				}
+			case "resolver":
+				err = Bind(func(context.Context) (int, bool) { cancel(); return 1, true }, func(context.Context, int, int) error { t.Error("policy ran after cancellation"); return nil }).Require(ctx, 2)
+			}
+			if err != context.Canceled {
+				t.Fatalf("expected cancellation, got %v", err)
+			}
+		})
+	}
+}
+
+// TestCanceledFailure keeps the original infrastructure error for diagnosis.
+func TestCanceledFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failure := errors.Join(ErrDenied, errors.New("lookup failed"))
+	check := Not(func(context.Context, int, int) error { cancel(); return failure })
+	if err := check(ctx, 1, 2); err != failure {
+		t.Fatal(err)
+	}
+}

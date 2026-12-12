@@ -12,7 +12,7 @@
 
 ## Quick start
 
-An operator inherits read access from a viewer and can also rename devices. Define both roles at startup, then resolve the signed-in member's grants once per operation. The core uses only the standard library.
+Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library.
 
 ```sh
 go get github.com/goforj/authz@main
@@ -31,6 +31,7 @@ This library is under development. Pin the resolved commit in your module while 
 | Group | Functions |
 | --- | --- |
 | Static roles | [MustNew, Can, Inherits, CanAll, CanAny](#mustnew--can--inherits--canall--canany) |
+| Permission names | [Resource, Permission](#resource--permission) · [ValidatePermissions, ValidateRoles, Check](#validatepermissions--validateroles--check) |
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
@@ -38,6 +39,20 @@ This library is under development. Pin the resolved commit in your module while 
 | HTTP | [authzhttp.Require](#authzhttprequire) |
 | Shared data | [authzcache.New, PutCatalog, PutRoles](#authzcachenew--putcatalog--putroles) · [Roles, Catalog](#roles--catalog) |
 | Revisioned reads | [Grants, PutGrants](#grants--putgrants) |
+
+### Resource · Permission
+
+For a larger app, put related constants in a domain package. The [devices package](examples/grouped/devices/permissions.go) gives callers autocomplete for `devices.Read` and `devices.Rename`. Keep your existing key spelling when introducing constants. The quick start uses colons. This separate example uses dots.
+
+{{device-keys}}
+
+### ValidatePermissions · ValidateRoles · Check
+
+Go rejects a role constant where a permission is required, but accepts an untyped string literal. Check references at startup against the catalog you loaded. For runtime input, `Check` distinguishes an ordinary denial from an unknown name. The [grouped example](examples/grouped/main.go) deliberately misspells the editor action.
+
+{{grouped}}
+
+Use `snapshot.Check` to validate and decide against a pinned revision. Use `access.Check` for the latest revision. See [strict checks](docs/behavior.md#strict-checks) for error handling and dynamic keys.
 
 ### New · Grants · Permissions · Allows · Require
 

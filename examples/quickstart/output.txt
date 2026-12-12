@@ -1,3 +1,3 @@
-Read: true
+Show actions: true
 Edit: true
 Remove: false

@@ -18,16 +18,21 @@ type device struct {
 	name       string
 }
 
+const (
+	operator     authz.Role       = "operator"
+	renameDevice authz.Permission = "rename"
+)
+
 // main simulates a worker resolving membership again after revocation.
 func main() {
 	access, err := authz.New(authz.Catalog{
-		Permissions: []authz.Permission{"rename"},
-		Roles:       map[authz.Role][]authz.Permission{"operator": {"rename"}},
+		Permissions: []authz.Permission{renameDevice},
+		Roles:       map[authz.Role][]authz.Permission{operator: {renameDevice}},
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	current := member{7, 1, []authz.Role{"operator"}}
+	current := member{7, 1, []authz.Role{operator}}
 	resolve := func(context.Context) (member, bool) { return current, true }
 	rename := renameRule(access, resolve)
 	ctx := context.Background()
@@ -52,7 +57,7 @@ func renameRule(access *authz.Access, resolve func(context.Context) (member, boo
 		if m.org != d.org {
 			return authz.ErrHidden
 		}
-		if m.account != d.owner || !access.Allows(m.roles, "rename") {
+		if m.account != d.owner || !access.Allows(m.roles, renameDevice) {
 			return authz.ErrDenied
 		}
 		return nil

@@ -12,7 +12,7 @@
 
 ## Quick start
 
-An operator inherits read access from a viewer and can also rename devices. Define both roles at startup, then resolve the signed-in member's grants once per operation. The core uses only the standard library.
+Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library.
 
 ```sh
 go get github.com/goforj/authz@main
@@ -29,18 +29,29 @@ import (
 	"github.com/goforj/authz"
 )
 
+const (
+	viewer   authz.Role = "viewer"
+	operator authz.Role = "operator"
+	manager  authz.Role = "manager"
+
+	deviceRead   authz.Permission = "device:read"
+	deviceRename authz.Permission = "device:rename"
+	deviceDelete authz.Permission = "device:delete"
+)
+
 // main declares application roles at startup and checks one member.
 func main() {
 	access := authz.MustNew(
-		authz.Role("viewer").Can("device:read"),
-		authz.Role("operator").Can("device:rename").Inherits("viewer"),
+		viewer.Can(deviceRead),
+		operator.Can(deviceRename).Inherits(viewer),
+		manager.Can(deviceDelete).Inherits(operator),
 	)
-	user := access.Grants("operator")
-	fmt.Println("Read:", user.Can("device:read"))
-	// Read: true
-	fmt.Println("Edit:", user.CanAll("device:read", "device:rename"))
+	user := access.Grants(operator)
+	fmt.Println("Show actions:", user.CanAny(deviceRename, deviceDelete))
+	// Show actions: true
+	fmt.Println("Edit:", user.CanAll(deviceRead, deviceRename))
 	// Edit: true
-	fmt.Println("Remove:", user.CanAny("device:delete", "device:archive"))
+	fmt.Println("Remove:", user.Can(deviceDelete))
 	// Remove: false
 }
 ```
@@ -54,6 +65,7 @@ This library is under development. Pin the resolved commit in your module while 
 | Group | Functions |
 | --- | --- |
 | Static roles | [MustNew, Can, Inherits, CanAll, CanAny](#mustnew--can--inherits--canall--canany) |
+| Permission names | [Resource, Permission](#resource--permission) · [ValidatePermissions, ValidateRoles, Check](#validatepermissions--validateroles--check) |
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
@@ -62,27 +74,85 @@ This library is under development. Pin the resolved commit in your module while 
 | Shared data | [authzcache.New, PutCatalog, PutRoles](#authzcachenew--putcatalog--putroles) · [Roles, Catalog](#roles--catalog) |
 | Revisioned reads | [Grants, PutGrants](#grants--putgrants) |
 
+### Resource · Permission
+
+For a larger app, put related constants in a domain package. The [devices package](examples/grouped/devices/permissions.go) gives callers autocomplete for `devices.Read` and `devices.Rename`. Keep your existing key spelling when introducing constants. The quick start uses colons. This separate example uses dots.
+
+```go
+// Resource names the device actions accepted by the editor.
+const Resource authz.Resource = "devices"
+
+// Read allows viewing a device.
+const Read authz.Permission = authz.Permission(Resource) + ".read"
+
+// Rename allows changing a device name.
+const Rename authz.Permission = authz.Permission(Resource) + ".rename"
+```
+
+### ValidatePermissions · ValidateRoles · Check
+
+Go rejects a role constant where a permission is required, but accepts an untyped string literal. Check references at startup against the catalog you loaded. For runtime input, `Check` distinguishes an ordinary denial from an unknown name. The [grouped example](examples/grouped/main.go) deliberately misspells the editor action.
+
+```go
+const viewer authz.Role = "viewer"
+access, err := authz.New(authz.Catalog{
+	Permissions: []authz.Permission{devices.Read, devices.Rename},
+	Roles:       map[authz.Role][]authz.Permission{viewer: {devices.Read}},
+})
+if err != nil {
+	log.Fatal(err)
+}
+snapshot := access.Snapshot()
+if err := snapshot.ValidatePermissions(devices.Read, devices.Rename); err != nil {
+	log.Fatal(err)
+}
+if err := snapshot.ValidateRoles(viewer); err != nil {
+	log.Fatal(err)
+}
+roles := []authz.Role{viewer}
+allowed, err := access.Check(roles, devices.Rename)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Rename allowed:", allowed)
+// Rename allowed: false
+action := "renmae"
+_, err = access.Check(roles, devices.Resource.Permission(action))
+fmt.Println("Unknown permission:", errors.Is(err, authz.ErrUnknownPermission))
+// Unknown permission: true
+```
+
+Use `snapshot.Check` to validate and decide against a pinned revision. Use `access.Check` for the latest revision. See [strict checks](docs/behavior.md#strict-checks) for error handling and dynamic keys.
+
 ### New · Grants · Permissions · Allows · Require
 
 Combine the current member's roles once when rendering a page with several actions. The returned list is sorted, contains no duplicates and can be changed without changing the grants. Still enforce record policies on the server.
 
 ```go
+const (
+	viewer   authz.Role       = "viewer"
+	reporter authz.Role       = "reporter"
+	read     authz.Permission = "read"
+	export   authz.Permission = "export"
+	rename   authz.Permission = "rename"
+)
+
 access, err := authz.New(authz.Catalog{
-	Permissions: []authz.Permission{"read", "export", "rename"},
+	Permissions: []authz.Permission{read, export, rename},
 	Roles: map[authz.Role][]authz.Permission{
-		"viewer":   {"read"},
-		"reporter": {"read", "export"},
+		viewer:   {read},
+		reporter: {read, export},
 	},
 })
 if err != nil {
 	log.Fatal(err)
 }
-grants := access.Snapshot().Grants("viewer", "reporter")
+grants := access.Snapshot().Grants(viewer, reporter)
 fmt.Println(grants.Permissions())
 // [export read]
-fmt.Println("Export:", grants.Allows("export"))
+fmt.Println("Export:", grants.Allows(export))
 // Export: true
-fmt.Println(grants.Require("rename"))
+fmt.Println(grants.Require(rename))
 // authz: permission denied
 ```
 
@@ -95,14 +165,21 @@ A device owner can rename an active device. An administrator can rename another 
 The [complete example](examples/composition/main.go) uses a synthetic member. In your server, resolve the verified member for the active organization. Each policy takes a context, that member and a device.
 
 ```go
+const (
+	operator  authz.Role       = "operator"
+	admin     authz.Role       = "admin"
+	renameOwn authz.Permission = "rename"
+	renameAny authz.Permission = "rename:any"
+)
+
 access, err := authz.NewRoles(
-	authz.Role("operator").Can("rename"),
-	authz.Role("admin").Can("rename:any").Inherits("operator"),
+	operator.Can(renameOwn),
+	admin.Can(renameAny).Inherits(operator),
 )
 if err != nil {
 	log.Fatal(err)
 }
-current := member{7, 1, access.Grants("operator")}
+current := member{7, 1, access.Grants(operator)}
 resolve := func(context.Context) (member, bool) { return current, true }
 rename := authz.Bind(resolve, authz.All(
 	sameOrganization,
@@ -122,7 +199,7 @@ func owner(_ context.Context, m member, d device) error {
 	if m.id != d.owner {
 		return authz.Deny("device belongs to another member")
 	}
-	return m.grants.Require("rename")
+	return m.grants.Require(renameOwn)
 }
 ```
 
@@ -144,7 +221,7 @@ if err != nil {
 }
 fmt.Println("Operator:", allowed)
 // Operator: [true false false false]
-current.grants = access.Grants("admin")
+current.grants = access.Grants(admin)
 allowed, err = rename.CanMany(ctx, devices)
 if err != nil {
 	log.Fatal(err)
@@ -160,24 +237,29 @@ A button can become stale. Use `rename.Require(ctx, device)` before writing.
 Read a snapshot to keep several checks on the same revision. Publish a complete replacement with the revision you edited. A second editor must reload after a conflict. The example removes the viewer role from an editable copy.
 
 ```go
+const (
+	viewer authz.Role       = "viewer"
+	read   authz.Permission = "read"
+)
+
 catalog := authz.Catalog{
-	Permissions: []authz.Permission{"read"},
-	Roles:       map[authz.Role][]authz.Permission{"viewer": {"read"}},
+	Permissions: []authz.Permission{read},
+	Roles:       map[authz.Role][]authz.Permission{viewer: {read}},
 }
 access, err := authz.New(catalog)
 if err != nil {
 	log.Fatal(err)
 }
-roles := []authz.Role{"viewer"}
+roles := []authz.Role{viewer}
 before := access.Snapshot()
-fmt.Println("Before:", before.Allows(roles, "read"))
+fmt.Println("Before:", before.Allows(roles, read))
 // Before: true
 edit := before.Catalog()
-delete(edit.Roles, "viewer")
+delete(edit.Roles, viewer)
 if err := access.Replace(before.Revision(), edit); err != nil {
 	log.Fatal(err)
 }
-fmt.Println("After:", access.Allows(roles, "read"))
+fmt.Println("After:", access.Allows(roles, read))
 // After: false
 err = access.Replace(before.Revision(), catalog)
 fmt.Println("Conflict:", err == authz.ErrConflict)
@@ -191,16 +273,23 @@ Readers already holding the old snapshot can finish their work. Acquire a fresh 
 When roles inherit permissions, keep the role definitions. A catalog copy contains flattened grants. Use `ReplaceRoles` to rebuild the inheritance graph and remove a revoked parent grant from every child.
 
 ```go
-viewer := authz.Role("viewer")
-editor := authz.Role("editor").Can("rename").Inherits(viewer)
-access := authz.MustNew(viewer.Can("read", "export"), editor)
+const (
+	viewer     authz.Role       = "viewer"
+	editorRole authz.Role       = "editor"
+	read       authz.Permission = "read"
+	export     authz.Permission = "export"
+	rename     authz.Permission = "rename"
+)
+
+editor := editorRole.Can(rename).Inherits(viewer)
+access := authz.MustNew(viewer.Can(read, export), editor)
 before := access.Snapshot()
-fmt.Println("Before:", before.Grants("editor").Permissions())
+fmt.Println("Before:", before.Grants(editorRole).Permissions())
 // Before: [export read rename]
-if err := access.ReplaceRoles(before.Revision(), viewer.Can("read"), editor); err != nil {
+if err := access.ReplaceRoles(before.Revision(), viewer.Can(read), editor); err != nil {
 	log.Fatal(err)
 }
-fmt.Println("After:", access.Grants("editor").Permissions())
+fmt.Println("After:", access.Grants(editorRole).Permissions())
 // After: [read rename]
 ```
 
@@ -209,12 +298,17 @@ fmt.Println("After:", access.Grants("editor").Permissions())
 Use a typed rule when access depends on a record. This example requires a current grant and ownership within the same organization. The service checks again before writing, even when the UI showed the button.
 
 ```go
+const (
+	operator     authz.Role       = "operator"
+	renameDevice authz.Permission = "rename"
+)
+
 func renameRule(access *authz.Access, resolve func(context.Context) (member, bool)) authz.Rule[device] {
 	return authz.Bind(resolve, func(_ context.Context, m member, d device) error {
 		if m.org != d.org {
 			return authz.ErrHidden
 		}
-		if m.account != d.owner || !access.Allows(m.roles, "rename") {
+		if m.account != d.owner || !access.Allows(m.roles, renameDevice) {
 			return authz.ErrDenied
 		}
 		return nil
@@ -282,6 +376,11 @@ Keep a local catalog for static grants. To share assignments or role definitions
 The example uses memory by default. Set `AUTHZ_EXAMPLE_REDIS` to a disposable Redis address to use Redis. Production applications should give each deployment a stable namespace.
 
 ```go
+const (
+	viewer     authz.Role       = "viewer"
+	deviceRead authz.Permission = "device:read"
+)
+
 ctx := context.Background()
 store := cache.NewMemoryStore(ctx)
 if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
@@ -294,13 +393,13 @@ if err != nil {
 	log.Fatal(err)
 }
 catalog := authz.Catalog{
-	Permissions: []authz.Permission{"device:read"},
-	Roles:       map[authz.Role][]authz.Permission{"viewer": {"device:read"}},
+	Permissions: []authz.Permission{deviceRead},
+	Roles:       map[authz.Role][]authz.Permission{viewer: {deviceRead}},
 }
 if err := directory.PutCatalog(ctx, "north", catalog); err != nil {
 	log.Fatal(err)
 }
-for _, roles := range [][]authz.Role{{"viewer"}, {}} {
+for _, roles := range [][]authz.Role{{viewer}, {}} {
 	if err := directory.PutRoles(ctx, "north", "alice", roles); err != nil {
 		log.Fatal(err)
 	}
@@ -326,7 +425,7 @@ func read(ctx context.Context, d *authzcache.Directory, organization, account st
 	if err != nil {
 		return err
 	}
-	if !grants.Allows(roles, "device:read") {
+	if !grants.Allows(roles, deviceRead) {
 		return authz.ErrDenied
 	}
 	return nil
@@ -382,6 +481,7 @@ Run these commands from the repository root. The examples use synthetic identiti
 - [`composition`](examples/composition/main.go) checks an owner and a scoped administrator against the same devices. Run `go -C examples/composition run .`
 - [`editor`](examples/editor/main.go) revokes a grant and detects a stale edit. Run `go -C examples/editor run .`
 - [`grants`](examples/grants/main.go) combines two roles for one member and lists effective permissions. Run `go -C examples/grants run .`
+- [`grouped`](examples/grouped/main.go) validates role and permission names against a device catalog. Run `go -C examples/grouped run .`
 - [`inheritance`](examples/inheritance/main.go) revokes an inherited grant while preserving a direct permission. Run `go -C examples/inheritance run .`
 - [`administration`](examples/integrations/administration/main.go) edits roles and membership with an audit trail in SQLite. Run `go -C examples/integrations/administration run .`
 - [`casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy. Run `go -C examples/integrations/casbin run .`

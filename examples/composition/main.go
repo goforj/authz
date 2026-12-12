@@ -19,16 +19,23 @@ type device struct {
 	archived   bool
 }
 
+const (
+	operator  authz.Role       = "operator"
+	admin     authz.Role       = "admin"
+	renameOwn authz.Permission = "rename"
+	renameAny authz.Permission = "rename:any"
+)
+
 // main simulates two verified actors and a list of devices.
 func main() {
 	access, err := authz.NewRoles(
-		authz.Role("operator").Can("rename"),
-		authz.Role("admin").Can("rename:any").Inherits("operator"),
+		operator.Can(renameOwn),
+		admin.Can(renameAny).Inherits(operator),
 	)
 	if err != nil {
 		log.Fatal(err)
 	}
-	current := member{7, 1, access.Grants("operator")}
+	current := member{7, 1, access.Grants(operator)}
 	resolve := func(context.Context) (member, bool) { return current, true }
 	rename := authz.Bind(resolve, authz.All(
 		sameOrganization,
@@ -48,7 +55,7 @@ func main() {
 	}
 	fmt.Println("Operator:", allowed)
 	// Operator: [true false false false]
-	current.grants = access.Grants("admin")
+	current.grants = access.Grants(admin)
 	allowed, err = rename.CanMany(ctx, devices)
 	if err != nil {
 		log.Fatal(err)
@@ -75,7 +82,7 @@ func archived(_ context.Context, _ member, d device) error {
 
 // administrator checks an explicit grant rather than a special role name.
 func administrator(_ context.Context, m member, _ device) error {
-	return m.grants.Require("rename:any")
+	return m.grants.Require(renameAny)
 }
 
 // owner requires both a grant and ownership of the stored device.
@@ -83,5 +90,5 @@ func owner(_ context.Context, m member, d device) error {
 	if m.id != d.owner {
 		return authz.Deny("device belongs to another member")
 	}
-	return m.grants.Require("rename")
+	return m.grants.Require(renameOwn)
 }

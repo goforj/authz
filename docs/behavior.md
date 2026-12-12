@@ -30,6 +30,23 @@ An ordinary denial is `ErrDenied`, `Deny(reason)` or a single-error wrapper arou
 
 `Rule.CanMany` resolves the actor once for a nonempty slice. It runs the policy on each target sequentially. A missing actor produces all false results. A policy failure returns a nil slice and the error. An empty slice skips resolution. The batch does not open a transaction or freeze external data. Resolve a single grant set for the actor if you need consistent permissions throughout the batch.
 
+## Strict checks
+
+Use typed constants for application-defined names. Use `authz.Role(input)` or `authz.Permission(input)` for values from an editor or configuration file. A conversion preserves the exact string and performs no validation. The application must still verify who can assign a role or delegate a permission.
+
+`Resource.Permission` constructs a dotted permission from a resource and an action. Both components must be valid keys without dots. Invalid components or a combined key longer than 256 bytes return the empty permission. A catalog rejects that value. Existing keys such as `device:read` remain valid and distinct from `device.read`. No conversion or migration happens automatically.
+
+| Call | Known keys | Unknown key |
+| --- | --- | --- |
+| Snapshot.ValidatePermissions | Returns nil even for unassigned permissions | ErrUnknownPermission |
+| Snapshot.ValidateRoles | Returns nil even for roles with no grants | ErrUnknownRole |
+| Access.Check or Snapshot.Check | Returns the decision and nil | Returns false and an error |
+| Allows | Returns the decision | Unknown permissions fail and unknown roles contribute nothing |
+
+Validation stops at the first unknown key. `Check` validates the permission first, then every role, even if another role grants access. With no roles, a known permission returns false and nil. Use `errors.Is` to classify the wrapped errors. They are configuration or input errors, so policies propagate them through `Can` and `Require`. Keep the details internal. The HTTP adapter sends an opaque server error.
+
+For an independent list of valid permissions, use `New(Catalog)`. A misspelling in a direct grant passed to `NewRoles` or `MustNew` defines a new key. Validating that same spelling against the inferred catalog cannot detect it. Check required references again when replacing a catalog.
+
 ## Role definitions
 
 Keys are case-sensitive UTF-8 strings of 1 to 256 bytes without control characters or surrounding whitespace. Permission definitions must be unique. Reject duplicate role IDs before converting imported definitions to a Go map. The compiler rejects undeclared grants. Repeated grants have no additional effect.

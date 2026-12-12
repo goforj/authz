@@ -10,11 +10,11 @@ import (
 // TestRename exercises both the UI decision and the write after membership changes.
 func TestRename(t *testing.T) {
 	ctx := context.Background()
-	access, err := authz.New(authz.Catalog{Permissions: []authz.Permission{"rename"}, Roles: map[authz.Role][]authz.Permission{"operator": {"rename"}}})
+	access, err := authz.New(authz.Catalog{Permissions: []authz.Permission{renameDevice}, Roles: map[authz.Role][]authz.Permission{operator: {renameDevice}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := member{7, 1, []authz.Role{"operator"}}
+	actor := member{7, 1, []authz.Role{operator}}
 	rule := renameRule(access, func(context.Context) (member, bool) { return actor, true })
 	for _, tc := range []struct {
 		owner, org int

@@ -35,6 +35,13 @@ for file in sorted(examples.rglob("main.go")):
         text = text.replace("{{versioned}}", "```go\n" + resolve + "\n```")
     if name == "distributed":
         text = text.replace("{{read}}", "```go\n" + source[source.index("func read("):].strip() + "\n```")
+    if name in {"composition", "distributed", "policy"}:
+        keys = source[source.index("const ("):source.index("// main ")].strip()
+        body = keys + "\n\n" + textwrap.dedent(body)
+    if name == "grouped":
+        declarations = (file.parent / "devices/permissions.go").read_text()
+        declarations = declarations[declarations.index("// Resource"):].strip()
+        text = text.replace("{{device-keys}}", "```go\n" + declarations + "\n```")
     text = text.replace("{{"+name+"}}", "```go\n" + textwrap.dedent(body).strip() + "\n```")
 text = text.replace("{{programs}}", "\n".join(programs))
 anchors = {re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")

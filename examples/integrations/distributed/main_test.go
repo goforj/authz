@@ -40,11 +40,11 @@ func checkStore(t *testing.T, writer, reader authzcache.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := authz.Catalog{Permissions: []authz.Permission{"device:read"}, Roles: map[authz.Role][]authz.Permission{"viewer": {"device:read"}}}
+	c := authz.Catalog{Permissions: []authz.Permission{deviceRead}, Roles: map[authz.Role][]authz.Permission{viewer: {deviceRead}}}
 	if err := a.PutCatalog(ctx, "north", c); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.PutRoles(ctx, "north", "alice", []authz.Role{"viewer"}); err != nil {
+	if err := a.PutRoles(ctx, "north", "alice", []authz.Role{viewer}); err != nil {
 		t.Fatal(err)
 	}
 	if err := read(ctx, b, "north", "alice"); err != nil {

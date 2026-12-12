@@ -15,6 +15,11 @@ import (
 	"goforj.dev/cache/driver/rediscache"
 )
 
+const (
+	viewer     authz.Role       = "viewer"
+	deviceRead authz.Permission = "device:read"
+)
+
 // main uses a unique namespace so running the example cannot edit live grants.
 func main() {
 	ctx := context.Background()
@@ -29,13 +34,13 @@ func main() {
 		log.Fatal(err)
 	}
 	catalog := authz.Catalog{
-		Permissions: []authz.Permission{"device:read"},
-		Roles:       map[authz.Role][]authz.Permission{"viewer": {"device:read"}},
+		Permissions: []authz.Permission{deviceRead},
+		Roles:       map[authz.Role][]authz.Permission{viewer: {deviceRead}},
 	}
 	if err := directory.PutCatalog(ctx, "north", catalog); err != nil {
 		log.Fatal(err)
 	}
-	for _, roles := range [][]authz.Role{{"viewer"}, {}} {
+	for _, roles := range [][]authz.Role{{viewer}, {}} {
 		if err := directory.PutRoles(ctx, "north", "alice", roles); err != nil {
 			log.Fatal(err)
 		}
@@ -57,7 +62,7 @@ func read(ctx context.Context, d *authzcache.Directory, organization, account st
 	if err != nil {
 		return err
 	}
-	if !grants.Allows(roles, "device:read") {
+	if !grants.Allows(roles, deviceRead) {
 		return authz.ErrDenied
 	}
 	return nil

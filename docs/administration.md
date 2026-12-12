@@ -90,7 +90,11 @@ Each `NewMemory()` store starts its own history at revision zero. Its cached gra
 
 For shared authorization across processes, connect each process to the same SQL database and table prefix, then use the same cache namespace. Redis alone cannot synchronize independent in-memory histories.
 
-`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup. Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If the initiating request fails, waiters receive the error. Other processes can fill the same immutable revision independently. Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
+`CachedGrants` reads the latest revision from the authoritative store and looks up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup.
+
+Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If cancellation occurs while a driver publishes a cache entry, the entry can remain valid for other requests. The canceled caller receives no grants. If the shared fill fails, waiters receive the error. Other processes can fill the same immutable revision independently.
+
+Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
 
 Use the primary database for revision reads. Replica lag can delay revocations. An operation that already read the old revision can finish with those grants. Recheck at the write boundary when the action requires stronger ordering. Stop on a database or cache error. For a deliberate cache bypass, read a fresh view from the authoritative store.
 
@@ -100,7 +104,9 @@ Run `go -C examples/integrations test -run '^$' -bench BenchmarkGrants -benchmem
 
 ## Database tests
 
-Run `go -C examples/integrations test -race -count=1 -v -run '^TestStores$' ./administration` with Go 1.27, cgo and a C compiler. The [store tests](../examples/integrations/administration/stores_test.go) always exercise memory and SQLite. Supply disposable databases for the other cases. The tests create tables and leave test revisions in the default schema. Migration tests create and drop their own prefixed tables.
+Run `go -C examples/integrations test -race -count=1 -v -run '^TestStores$' ./administration` with Go 1.27, cgo and a C compiler. The [store tests](../examples/integrations/administration/stores_test.go) always exercise memory and SQLite. Supply disposable databases for the other cases.
+
+The [history comparison](../examples/integrations/administration/history_test.go) replays 128 revisions on each SQL engine and compares every revision with an independent memory store. It checks direct assignments, inheritance, grant paths and case-sensitive member IDs. The tests create tables and leave test revisions in the default schema. Migration tests create and drop their own prefixed tables.
 
 | Environment variable | Value |
 | --- | --- |

@@ -55,7 +55,9 @@ func TestStores(t *testing.T) {
 				}
 				return store
 			}
-			contract(t, open(), open(), open)
+			writer, reader := open(), open()
+			contract(t, writer, reader, open)
+			t.Run("history", func(t *testing.T) { compareHistory(t, writer, reader) })
 		})
 	}
 }

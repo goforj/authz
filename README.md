@@ -17,7 +17,7 @@ Declare role and permission keys once as typed Go constants. An operator inherit
 Install this tested development revision in your Go module. To try it in an empty directory, run `go mod init example.com/permissions` first.
 
 ```sh
-go get github.com/goforj/authz@91324c3495cc
+go get github.com/goforj/authz@a5d9b59c1393
 ```
 
 ### MustNew · Can · Inherits · CanAll · CanAny
@@ -62,7 +62,7 @@ func main() {
 
 Use `MustNew` for definitions in code. Invalid definitions panic at startup. For runtime input, [NewRoles](#newroles--all--any--not) returns an error. Use [New](#new--grants--permissions--allows--require) with an explicit list of permissions to catch misspelled grants.
 
-The install command pins [the revision used by these examples](https://github.com/goforj/authz/commit/91324c3495ccc4ab680678b3ef8be0c15bba1ac5). A module proxy can serve an older commit for `@main`. Commit your `go.mod` and `go.sum` to keep the same version across builds.
+The install command pins [the revision used by these examples](https://github.com/goforj/authz/commit/a5d9b59c1393df1a2e7e2e2cdb2cc511ab3bdeae). A module proxy can serve an older commit for `@main`. Commit your `go.mod` and `go.sum` to keep the same version across builds.
 
 | When you need to | Start with |
 | --- | --- |

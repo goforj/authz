@@ -7,17 +7,17 @@
   <a href="https://github.com/goforj/authz/actions/workflows/test.yml"><img alt="Test" src="https://github.com/goforj/authz/actions/workflows/test.yml/badge.svg?branch=main"></a>
   <a href="go.mod"><img alt="Go 1.24+" src="https://img.shields.io/badge/Go-1.24%2B-007d9c"></a>
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
-  <img alt="Unreleased" src="https://img.shields.io/badge/status-unreleased-gray">
+  <a href="https://github.com/goforj/authz/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/goforj/authz"></a>
 </p>
 
 ## Quick start
 
 Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library and requires Go 1.24 or newer.
 
-Install this tested development revision in your Go module. To try it in an empty directory, run `go mod init example.com/permissions` first.
+Install authz in your Go module. To try it in an empty directory, run `go mod init example.com/permissions` first.
 
 ```sh
-go get github.com/goforj/authz@a5d9b59c1393
+go get github.com/goforj/authz
 ```
 
 ### MustNew · Can · Inherits · CanAll · CanAny
@@ -28,7 +28,7 @@ Save this program as `main.go` and run `go run main.go`. In your application, ge
 
 Use `MustNew` for definitions in code. Invalid definitions panic at startup. For runtime input, [NewRoles](#newroles--all--any--not) returns an error. Use [New](#new--grants--permissions--allows--require) with an explicit list of permissions to catch misspelled grants.
 
-The install command pins [the revision used by these examples](https://github.com/goforj/authz/commit/a5d9b59c1393df1a2e7e2e2cdb2cc511ab3bdeae). A module proxy can serve an older commit for `@main`. Commit your `go.mod` and `go.sum` to keep the same version across builds.
+Commit your `go.mod` and `go.sum` to keep the same version across builds.
 
 | When you need to | Start with |
 | --- | --- |

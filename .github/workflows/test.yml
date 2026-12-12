@@ -25,19 +25,37 @@ jobs:
       - if: matrix.go == 'stable'
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
-          govulncheck ./...
-          (cd examples && govulncheck ./...)
+          govulncheck -test ./...
+          (cd examples && govulncheck -test ./...)
           go test -run '^$' -fuzz FuzzGrants -fuzztime=10s .
   integrations:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: authz
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        ports:
+          - 3306:3306
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 3s --health-timeout 5s --health-retries 30
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: authz
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d authz" --health-interval 3s --health-timeout 5s --health-retries 20
       redis:
         image: redis:7-alpine
         ports:
           - 6379:6379
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 10
     env:
+      AUTHZ_MYSQL_DSN: root@tcp(127.0.0.1:3306)/authz
+      AUTHZ_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres dbname=authz sslmode=disable
       AUTHZ_EXAMPLE_REDIS: 127.0.0.1:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -51,4 +69,4 @@ jobs:
       - run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
           cd examples/integrations
-          govulncheck ./...
+          govulncheck -test ./...

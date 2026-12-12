@@ -1,0 +1,195 @@
+package authzadmin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/goforj/authz"
+	"github.com/goforj/authz/authzcache"
+)
+
+// TestHistory checks inherited decisions, defensive copies and role deletion.
+func TestHistory(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemory()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keys := []authz.Permission{"read", "read"}
+	roles := []authz.Role{"editor"}
+	changes := []Change{Create("viewer"), Grant("viewer", keys...), Create("editor", "write"), Inherit("editor", "viewer"), Assign("alice", roles...)}
+	keys[0] = "admin"
+	roles[0] = "viewer"
+	v, err := s.Apply(ctx, "one", "pat", 0, changes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Revision() != 1 || v.Actor() != "pat" || v.ChangedAt().UnixMilli() <= 0 || !v.Allows("alice", "write") || !v.Grants("alice").Can("read") {
+		t.Fatal("grants", v)
+	}
+	d := v.Explain("alice", "read")
+	if d.Revision != 1 || !slices.Equal(d.Path, []authz.Role{"editor", "viewer"}) {
+		t.Fatal(d)
+	}
+	direct, parents, ok := v.Direct("editor")
+	if !ok || len(direct) != 1 || len(parents) != 1 {
+		t.Fatal("definition")
+	}
+	direct[0] = "bad"
+	parents[0] = "bad"
+	v.Roles("alice")[0] = "bad"
+	delete(v.Catalog().Roles, "viewer")
+	direct, parents, _ = v.Direct("editor")
+	if direct[0] != "write" || parents[0] != "viewer" || !v.Allows("alice", "read") {
+		t.Fatal("aliases")
+	}
+	v2, err := s.Apply(ctx, "one", "kim", 1, Revoke("editor", "write"), Grant("viewer", "export"))
+	if err != nil || v2.Allows("alice", "write") || !v2.Allows("alice", "export") {
+		t.Fatal(err)
+	}
+	v3, err := s.Apply(ctx, "one", "kim", 2, Detach("editor", "viewer"), Delete("viewer"), Remove("alice", "editor"), Delete("editor"))
+	if err != nil || v3.Allows("alice", "read") || len(v3.Roles("alice")) != 0 {
+		t.Fatal(err)
+	}
+	old, err := s.At(ctx, "one", 1)
+	if err != nil || !old.Allows("alice", "read") {
+		t.Fatal("history", err)
+	}
+	current, err := s.Read(ctx, "one")
+	if err != nil || current.Revision() != 3 {
+		t.Fatal("head", err)
+	}
+	if _, err := s.Apply(ctx, "two", "pat", 0, changes...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestInvalidBatch verifies that an error discards every preceding edit.
+func TestInvalidBatch(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemory()
+	if _, err := s.Apply(ctx, "a", "pat", 0, Create("base", "read"), Create("child"), Inherit("child", "base"), Assign("u", "child")); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []Change{{}, Create(""), Create("base"), Create("bad", ""), Revoke("missing", "a"), Grant("base"), Grant("base", ""), Delete("missing"), Delete("child"), Delete("base"), Inherit("missing", "base"), Inherit("base", "child"), Assign("", "base"), Assign("u", "unknown"), Remove("u")} {
+		if _, err := s.Apply(ctx, "a", "pat", 1, Grant("base", "bad"), change); err == nil {
+			t.Fatal("invalid edit accepted")
+		}
+		v, err := s.Read(ctx, "a")
+		if err != nil || v.Revision() != 1 || v.Allows("u", "bad") {
+			t.Fatal("partial edit", err)
+		}
+	}
+	if _, err := s.Apply(ctx, "a", "pat", 0, Create("x")); err != authz.ErrConflict {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(ctx, "a", "", 1, Create("x")); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(ctx, "a", "pat", 1); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(ctx, "", "pat", 0, Create("x")); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	for _, n := range []uint64{0, 2, 1 << 63} {
+		if _, err := s.At(ctx, "a", n); err != ErrNotFound {
+			t.Fatal(err)
+		}
+	}
+	changes := make([]Change, 16384)
+	for i := range changes {
+		changes[i] = Assign(fmt.Sprintf("%0256d", i), "base")
+	}
+	if _, err := s.Apply(ctx, "a", "pat", 1, changes...); err != ErrInvalid {
+		t.Fatal("size", err)
+	}
+}
+
+// TestCorrupt refuses malformed records and orphan assignments before use.
+func TestCorrupt(t *testing.T) {
+	s := NewMemory()
+	m := s.backend.(*memory)
+	for _, raw := range []string{"{", "null", `{"Version":2,"Actor":"a","Time":1,"Roles":{},"Members":{}}`, `{"Version":1,"Actor":"a","Time":1,"Roles":{},"Members":{},"extra":0}`, `{"Version":1,"Actor":"a","Time":1,"Roles":{},"Members":{"":[]}}`, `{"Version":1,"Actor":"a","Time":1,"Roles":{},"Members":{"x":["r"]}}`} {
+		m.log["a"] = [][]byte{[]byte(raw)}
+		if _, err := s.Read(context.Background(), "a"); err == nil {
+			t.Fatal(raw)
+		}
+	}
+}
+
+type testCache struct {
+	data    map[string][]byte
+	failure error
+}
+
+// Get distinguishes cold lookups from successfully cached empty assignments.
+func (c testCache) Get(_ context.Context, k string) ([]byte, bool, error) {
+	v, ok := c.data[k]
+	return v, ok, nil
+}
+
+// Set permits simulated cache publication failure.
+func (c testCache) Set(_ context.Context, k string, data []byte, _ time.Duration) error {
+	if c.failure != nil {
+		return c.failure
+	}
+	c.data[k] = data
+	return nil
+}
+
+// Delete implements the directory's eviction operation.
+func (c testCache) Delete(context.Context, string) error { return nil }
+
+// TestCachedGrants checks misses, failures and successful revocation with the old entry retained.
+func TestCachedGrants(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemory()
+	cache := testCache{data: map[string][]byte{}}
+	d, _ := authzcache.New(cache, "service", time.Minute)
+	if _, err := s.CachedGrants(ctx, d, "", "a"); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	if g, err := s.CachedGrants(ctx, d, "north", "alice"); err != nil || g.Can("read") {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(ctx, "north", "pat", 0, Create("viewer", "read"), Assign("alice", "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	cache.failure = errors.New("offline")
+	broken, _ := authzcache.New(cache, "service", time.Minute)
+	if g, err := s.CachedGrants(ctx, broken, "north", "alice"); err != cache.failure || g.Can("read") {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if g, err := s.CachedGrants(ctx, d, "north", "alice"); err != nil || !g.Can("read") {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Apply(ctx, "north", "pat", 1, Remove("alice", "viewer")); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := s.CachedGrants(ctx, d, "north", "alice"); err != nil || g.Can("read") {
+		t.Fatal(err)
+	}
+	m := s.backend.(*memory)
+	m.log["north"][1] = nil
+	if _, err := s.CachedGrants(ctx, d, "north", "other"); err == nil {
+		t.Fatal("corrupt record")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.Apply(canceled, "north", "pat", 1, Create("x")); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if err := m.append(canceled, "a", 1, nil); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if err := m.append(ctx, "north", 1, nil); err != authz.ErrConflict {
+		t.Fatal(err)
+	}
+}

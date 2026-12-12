@@ -67,6 +67,8 @@ This library is under development. Pin the resolved commit in your module while 
 | Static roles | [MustNew, Can, Inherits, CanAll, CanAny](#mustnew--can--inherits--canall--canany) |
 | Permission names | [Resource, Permission](#resource--permission) · [ValidatePermissions, ValidateRoles, Check](#validatepermissions--validateroles--check) |
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
+| Diagnostics | [Explain](#explain) |
+| Administration | [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, CachedGrants](#newsql--migrate--cachedgrants) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
@@ -157,6 +159,22 @@ fmt.Println(grants.Require(rename))
 ```
 
 If a trusted identity service already supplies individual permissions, validate them with `authz.NewGrants(keys...)`. For a single role check, continue to use `access.Allows`.
+
+### Explain
+
+Use `Explain` in a trusted support tool to see one shortest path from an assigned role to a direct grant. A policy can still deny access to a particular record. Use `Allows` for ordinary checks.
+
+```go
+const (
+	viewer authz.Role       = "viewer"
+	editor authz.Role       = "editor"
+	read   authz.Permission = "device:read"
+)
+access := authz.MustNew(viewer.Can(read), editor.Inherits(viewer))
+decision := access.Explain([]authz.Role{editor}, read)
+fmt.Println(decision.Allowed, decision.Reason, decision.Path)
+// true inherited grant [editor viewer]
+```
 
 ### NewRoles · All · Any · Not
 
@@ -367,6 +385,53 @@ handler := authzhttp.Require(rule, http.HandlerFunc(func(w http.ResponseWriter, 
 
 Use `authzhttp.Status(err)` for service errors in your own handlers. See [decision semantics](docs/behavior.md#decisions) for concealed records and operational failures.
 
+## Role administration
+
+Use [authzadmin](docs/administration.md) when each organization manages its own roles. A single edit can change permissions, inheritance and membership together. Each successful edit saves a complete revision. This works best for small organizations with occasional edits.
+
+### NewMemory · Apply · At
+
+Alice inherits read access through the editor role. Pat removes the grant from its source. The previous revision still explains why Alice had access.
+
+```go
+const (
+	viewer authz.Role       = "viewer"
+	editor authz.Role       = "editor"
+	read   authz.Permission = "device:read"
+)
+ctx := context.Background()
+store := authzadmin.NewMemory()
+first, err := store.Apply(ctx, "north", "setup", 0,
+	authzadmin.Create(viewer, read),
+	authzadmin.Create(editor),
+	authzadmin.Inherit(editor, viewer),
+	authzadmin.Assign("alice", editor),
+)
+if err != nil {
+	log.Fatal(err)
+}
+current, err := store.Apply(ctx, "north", "pat", first.Revision(),
+	authzadmin.Revoke(viewer, read),
+)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("After edit by", current.Actor(), current.Allows("alice", read))
+// After edit by pat false
+previous, err := store.At(ctx, "north", first.Revision())
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println("Previous grant path:", previous.Explain("alice", read).Path)
+// Previous grant path: [editor viewer]
+```
+
+Authenticate the editor and check which changes they can make before calling `Apply`. If another edit wins, reload the view and repeat those checks before retrying.
+
+### NewSQL · Migrate · CachedGrants
+
+Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` once during setup. The [SQLite example](examples/integrations/persistence/main.go) shows how to read grants through a memory cache. Swap in the Redis store below to share reads across processes. Each lookup still checks the database revision.
+
 ## Memory and Redis
 
 Keep a local catalog for static grants. To share assignments or role definitions, pass a [GoForj cache](https://github.com/goforj/cache) store to `authzcache`. The policy stays the same when you change stores. The integration examples use Go 1.27.
@@ -476,10 +541,11 @@ A delayed write to the old revision cannot restore the grant at the current revi
 
 ## Runnable examples
 
-Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite example needs a C compiler and cgo.
+Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite examples need a C compiler and cgo.
 
 - [`composition`](examples/composition/main.go) checks an owner and a scoped administrator against the same devices. Run `go -C examples/composition run .`
 - [`editor`](examples/editor/main.go) revokes a grant and detects a stale edit. Run `go -C examples/editor run .`
+- [`explain`](examples/explain/main.go) traces a permission to the role that granted it. Run `go -C examples/explain run .`
 - [`grants`](examples/grants/main.go) combines two roles for one member and lists effective permissions. Run `go -C examples/grants run .`
 - [`grouped`](examples/grouped/main.go) validates role and permission names against a device catalog. Run `go -C examples/grouped run .`
 - [`inheritance`](examples/inheritance/main.go) revokes an inherited grant while preserving a direct permission. Run `go -C examples/inheritance run .`
@@ -487,10 +553,12 @@ Run these commands from the repository root. The examples use synthetic identiti
 - [`casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy. Run `go -C examples/integrations/casbin run .`
 - [`distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis. Run `go -C examples/integrations/distributed run .`
 - [`identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal. Run `go -C examples/integrations/identity run .`
+- [`persistence`](examples/integrations/persistence/main.go) reads revisioned permissions from SQLite through GoForj Cache. Run `go -C examples/integrations/persistence run .`
+- [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision. Run `go -C examples/management run .`
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation. Run `go -C examples/policy run .`
 - [`quickstart`](examples/quickstart/main.go) checks a member's inherited permissions. Run `go -C examples/quickstart run .`
 - [`web`](examples/web/main.go) exercises a protected HTTP handler without opening a port. Run `go -C examples/web run .`
 
 ## Development
 
-Run `make test` for race tests, vet and exact unit coverage. Run `make integrations` for the optional modules and checked example output. Set `AUTHZ_EXAMPLE_REDIS` to include Redis. Run `make generate` after changing an example or the README template. See [benchmarks and validation](docs/behavior.md#benchmarks) for measurement details.
+Run `make test` for race tests, vet and exact unit coverage. Run `make integrations` for the optional modules and checked example output. Set `AUTHZ_EXAMPLE_REDIS` to include Redis. See [database tests](docs/administration.md#database-tests) for MySQL and PostgreSQL. Run `make generate` after changing an example or the README template. See [benchmarks and validation](docs/behavior.md#benchmarks) for measurement details.

@@ -85,6 +85,13 @@ func compileRoles(definitions []Definition, revision uint64) (*Snapshot, error) 
 	if err != nil {
 		return nil, err
 	}
+	s.parents = parents
+	s.direct = make(map[Role][]uint64)
+	for role, inherited := range parents {
+		if len(inherited) > 0 {
+			s.direct[role] = slices.Clone(s.masks[role])
+		}
+	}
 	if err := s.inherit(parents); err != nil {
 		return nil, err
 	}

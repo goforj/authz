@@ -2,6 +2,12 @@
 
 Start with a local catalog when role definitions ship with the application. Resolve membership from a verified source once per operation. A role name alone says nothing about which organization issued it.
 
+## Explaining a grant
+
+`Snapshot.Explain` uses the same permission index as `Allows`. A breadth-first search finds one shortest grant path. Ties follow assignment order, then parent declaration order. A flat catalog has only direct grants. Denials have an empty path. Branch on `Allowed` and reserve `Reason` for diagnostics. Keep role names and paths out of public denial responses.
+
+For [managed roles](administration.md), use `View.Explain` to include the scope's stored revision. A permission disappears from the index when the last role granting it loses that grant.
+
 ## Decisions
 
 | Policy result | Require | Can | HTTP status |

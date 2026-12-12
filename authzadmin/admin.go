@@ -1,0 +1,247 @@
+// Package authzadmin manages revisioned role definitions and assignments for
+// small, independently administered scopes. The application authenticates the
+// editor and authorizes each change against the revision passed to Apply.
+package authzadmin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/goforj/authz"
+)
+
+// ErrNotFound indicates that the requested historical revision does not exist.
+var ErrNotFound = errors.New("authzadmin: revision not found")
+
+// ErrInvalid identifies malformed input or an invalid stored record.
+var ErrInvalid = errors.New("authzadmin: invalid revision or change")
+
+// ErrInUse prevents deletion of roles referenced by members or child roles.
+var ErrInUse = errors.New("authzadmin: role still in use")
+
+const maxBytes = 4 << 20
+
+// Store publishes a scope's complete state and audit metadata in one append.
+// A store is safe for concurrent use. It borrows any database supplied by the caller.
+type Store struct{ backend backend }
+
+type backend interface {
+	migrate(context.Context) error
+	head(context.Context, string) (uint64, error)
+	load(context.Context, string, uint64) (uint64, []byte, error)
+	append(context.Context, string, uint64, []byte) error
+}
+
+type role struct {
+	Grants  []authz.Permission
+	Parents []authz.Role
+}
+
+type record struct {
+	Version int
+	Actor   string
+	Time    int64
+	Roles   map[authz.Role]role
+	Members map[string][]authz.Role
+}
+
+// View pins a complete revision, including the role graph and member assignments.
+type View struct {
+	revision uint64
+	data     record
+	snapshot authz.Snapshot
+}
+
+// Revision is the durable version within this scope. Zero means no edits yet.
+func (v View) Revision() uint64 { return v.revision }
+
+// Actor is the trusted editor identifier supplied for this revision.
+func (v View) Actor() string { return v.data.Actor }
+
+// ChangedAt is the UTC time the writer prepared this revision. Use Revision for ordering.
+func (v View) ChangedAt() time.Time { return time.UnixMilli(v.data.Time).UTC() }
+
+// Roles returns an independent copy of the member's direct assignments.
+func (v View) Roles(subject string) []authz.Role { return slices.Clone(v.data.Members[subject]) }
+
+// Catalog returns a detached copy of the effective grants for an administration UI.
+func (v View) Catalog() authz.Catalog { return v.snapshot.Catalog() }
+
+// Direct returns a role's own permissions and parents without flattening inheritance.
+func (v View) Direct(r authz.Role) ([]authz.Permission, []authz.Role, bool) {
+	def, ok := v.data.Roles[r]
+	return slices.Clone(def.Grants), slices.Clone(def.Parents), ok
+}
+
+// Grants resolves one subject against this revision without further storage reads.
+func (v View) Grants(subject string) authz.Grants {
+	return v.snapshot.Grants(v.data.Members[subject]...)
+}
+
+// Allows checks a member's permission without allocating a grant set.
+func (v View) Allows(subject string, p authz.Permission) bool {
+	return v.snapshot.Allows(v.data.Members[subject], p)
+}
+
+// Explain traces the member's grant through this revision's role graph.
+func (v View) Explain(subject string, p authz.Permission) authz.Decision {
+	d := v.snapshot.Explain(v.data.Members[subject], p)
+	d.Revision = v.revision
+	return d
+}
+
+// valid rejects keys that could change identity through a JSON or SQL round trip.
+func valid(key string) bool {
+	return key != "" && len(key) <= 256 && strings.TrimSpace(key) == key && utf8.ValidString(key) && strings.IndexFunc(key, unicode.IsControl) < 0
+}
+
+// Migrate creates the SQL revision table if absent. Memory stores need no setup.
+func (s *Store) Migrate(ctx context.Context) error { return s.backend.migrate(ctx) }
+
+// Read loads the latest view. A new scope starts empty at revision zero.
+func (s *Store) Read(ctx context.Context, scope string) (View, error) { return s.read(ctx, scope, 0) }
+
+// At retrieves a historical view for auditing. Never authorize current actions from history.
+func (s *Store) At(ctx context.Context, scope string, revision uint64) (View, error) {
+	if revision == 0 || revision > 1<<63-1 {
+		return View{}, ErrNotFound
+	}
+	return s.read(ctx, scope, revision)
+}
+
+// read rejects corrupt or noncanonical data before exposing any grants.
+func (s *Store) read(ctx context.Context, scope string, revision uint64) (View, error) {
+	if !valid(scope) {
+		return View{}, ErrInvalid
+	}
+	n, raw, err := s.backend.load(ctx, scope, revision)
+	if err != nil {
+		return View{}, err
+	}
+	if n == 0 {
+		if revision != 0 {
+			return View{}, ErrNotFound
+		}
+		return View{data: record{Roles: map[authz.Role]role{}, Members: map[string][]authz.Role{}}}, nil
+	}
+	var rec record
+	if len(raw) > maxBytes || json.Unmarshal(raw, &rec) != nil || rec.Version != 1 || rec.Roles == nil || rec.Members == nil || !valid(rec.Actor) {
+		return View{}, ErrInvalid
+	}
+	canonical, _ := json.Marshal(rec)
+	if !bytes.Equal(raw, canonical) {
+		return View{}, ErrInvalid
+	}
+	return rec.view(n)
+}
+
+// view compiles the complete graph so a malformed or cyclic edit cannot be published.
+func (rec record) view(revision uint64) (View, error) {
+	defs := make([]authz.Definition, 0, len(rec.Roles))
+	for name, d := range rec.Roles {
+		defs = append(defs, name.Can(d.Grants...).Inherits(d.Parents...))
+	}
+	a, err := authz.NewRoles(defs...)
+	if err != nil {
+		return View{}, err
+	}
+	snap := a.Snapshot()
+	for subject, roles := range rec.Members {
+		if !valid(subject) {
+			return View{}, ErrInvalid
+		}
+		if err := snap.ValidateRoles(roles...); err != nil {
+			return View{}, err
+		}
+	}
+	return View{revision, rec, snap}, nil
+}
+
+// Apply atomically publishes a batch in order or returns authz.ErrConflict if expected
+// is stale. Actor is attribution, not proof of authority. Reauthorize before retrying.
+func (s *Store) Apply(ctx context.Context, scope, actor string, expected uint64, changes ...Change) (View, error) {
+	if !valid(actor) || len(changes) == 0 || expected >= 1<<63-1 {
+		return View{}, ErrInvalid
+	}
+	old, err := s.Read(ctx, scope)
+	if err != nil {
+		return View{}, err
+	}
+	if old.revision != expected {
+		return View{}, authz.ErrConflict
+	}
+	rec := old.data
+	rec.Version = 1
+	rec.Actor = actor
+	rec.Time = time.Now().UnixMilli()
+	for _, c := range changes {
+		if c.apply == nil {
+			return View{}, ErrInvalid
+		}
+		if err := c.apply(rec); err != nil {
+			return View{}, err
+		}
+	}
+	next, err := rec.view(expected + 1)
+	if err != nil {
+		return View{}, err
+	}
+	raw, _ := json.Marshal(rec)
+	if len(raw) > maxBytes {
+		return View{}, ErrInvalid
+	}
+	if err := s.backend.append(ctx, scope, next.revision, raw); err != nil {
+		return View{}, err
+	}
+	return next, nil
+}
+
+type memory struct {
+	mu  sync.RWMutex
+	log map[string][][]byte
+}
+
+// NewMemory starts an isolated store. Its history lasts until the store is discarded.
+func NewMemory() *Store { return &Store{&memory{log: make(map[string][][]byte)}} }
+
+// migrate preserves cancellation behavior for applications using interchangeable stores.
+func (m *memory) migrate(ctx context.Context) error { return ctx.Err() }
+
+// load returns immutable bytes from a single committed revision.
+func (m *memory) load(ctx context.Context, scope string, n uint64) (uint64, []byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	log := m.log[scope]
+	if n == 0 {
+		n = uint64(len(log))
+	}
+	if n == 0 || n > uint64(len(log)) {
+		return 0, nil, nil
+	}
+	return n, log[n-1], nil
+}
+
+// append serializes the version check with the write, leaving old views intact.
+func (m *memory) append(ctx context.Context, scope string, n uint64, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if uint64(len(m.log[scope]))+1 != n {
+		return authz.ErrConflict
+	}
+	m.log[scope] = append(m.log[scope], data)
+	return nil
+}

@@ -33,6 +33,8 @@ This library is under development. Pin the resolved commit in your module while 
 | Static roles | [MustNew, Can, Inherits, CanAll, CanAny](#mustnew--can--inherits--canall--canany) |
 | Permission names | [Resource, Permission](#resource--permission) · [ValidatePermissions, ValidateRoles, Check](#validatepermissions--validateroles--check) |
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
+| Diagnostics | [Explain](#explain) |
+| Administration | [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, CachedGrants](#newsql--migrate--cachedgrants) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
 | Policies | [Bind, Can, Require, Refused](#bind--can--require--refused) |
@@ -61,6 +63,12 @@ Combine the current member's roles once when rendering a page with several actio
 {{grants}}
 
 If a trusted identity service already supplies individual permissions, validate them with `authz.NewGrants(keys...)`. For a single role check, continue to use `access.Allows`.
+
+### Explain
+
+Use `Explain` in a trusted support tool to see one shortest path from an assigned role to a direct grant. A policy can still deny access to a particular record. Use `Allows` for ordinary checks.
+
+{{explain}}
 
 ### NewRoles · All · Any · Not
 
@@ -116,6 +124,22 @@ Install authentication first. This test handler uses an actor from the request c
 
 Use `authzhttp.Status(err)` for service errors in your own handlers. See [decision semantics](docs/behavior.md#decisions) for concealed records and operational failures.
 
+## Role administration
+
+Use [authzadmin](docs/administration.md) when each organization manages its own roles. A single edit can change permissions, inheritance and membership together. Each successful edit saves a complete revision. This works best for small organizations with occasional edits.
+
+### NewMemory · Apply · At
+
+Alice inherits read access through the editor role. Pat removes the grant from its source. The previous revision still explains why Alice had access.
+
+{{management}}
+
+Authenticate the editor and check which changes they can make before calling `Apply`. If another edit wins, reload the view and repeat those checks before retrying.
+
+### NewSQL · Migrate · CachedGrants
+
+Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` once during setup. The [SQLite example](examples/integrations/persistence/main.go) shows how to read grants through a memory cache. Swap in the Redis store below to share reads across processes. Each lookup still checks the database revision.
+
 ## Memory and Redis
 
 Keep a local catalog for static grants. To share assignments or role definitions, pass a [GoForj cache](https://github.com/goforj/cache) store to `authzcache`. The policy stays the same when you change stores. The integration examples use Go 1.27.
@@ -144,10 +168,10 @@ A delayed write to the old revision cannot restore the grant at the current revi
 
 ## Runnable examples
 
-Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite example needs a C compiler and cgo.
+Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite examples need a C compiler and cgo.
 
 {{programs}}
 
 ## Development
 
-Run `make test` for race tests, vet and exact unit coverage. Run `make integrations` for the optional modules and checked example output. Set `AUTHZ_EXAMPLE_REDIS` to include Redis. Run `make generate` after changing an example or the README template. See [benchmarks and validation](docs/behavior.md#benchmarks) for measurement details.
+Run `make test` for race tests, vet and exact unit coverage. Run `make integrations` for the optional modules and checked example output. Set `AUTHZ_EXAMPLE_REDIS` to include Redis. See [database tests](docs/administration.md#database-tests) for MySQL and PostgreSQL. Run `make generate` after changing an example or the README template. See [benchmarks and validation](docs/behavior.md#benchmarks) for measurement details.

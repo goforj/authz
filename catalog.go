@@ -45,6 +45,8 @@ type Snapshot struct {
 	keys     []Permission
 	index    map[Permission]int
 	masks    map[Role][]uint64
+	parents  map[Role][]Role
+	direct   map[Role][]uint64
 }
 
 // New validates and compiles a catalog at revision one without I/O.
@@ -105,7 +107,7 @@ func (s Snapshot) Allows(roles []Role, p Permission) bool {
 		return false
 	}
 	for _, r := range roles {
-		if bits, ok := s.masks[r]; ok && bits[i/64]&(uint64(1)<<(i%64)) != 0 {
+		if bits, ok := s.masks[r]; ok && hasBit(bits, i) {
 			return true
 		}
 	}

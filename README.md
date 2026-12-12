@@ -14,10 +14,10 @@
 
 Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library and requires Go 1.24 or newer.
 
-From an existing Go module, run the command below. To try the example in an empty directory, run `go mod init example.com/permissions` first.
+Install this tested development revision in your Go module. To try it in an empty directory, run `go mod init example.com/permissions` first.
 
 ```sh
-go get github.com/goforj/authz@main
+go get github.com/goforj/authz@d566b8c65286
 ```
 
 ### MustNew · Can · Inherits · CanAll · CanAny
@@ -62,7 +62,7 @@ func main() {
 
 Use `MustNew` for definitions in code. Invalid definitions panic at startup. For runtime input, [NewRoles](#newroles--all--any--not) returns an error. Use [New](#new--grants--permissions--allows--require) with an explicit list of permissions to catch misspelled grants.
 
-This library is under development. Commit the version that `go get` records in your `go.mod`.
+The install command pins [the revision used by these examples](https://github.com/goforj/authz/commit/d566b8c652863a06849931ae8c4b3b41b54df4f1). A module proxy can serve an older commit for `@main`. Commit your `go.mod` and `go.sum` to keep the same version across builds.
 
 | When you need to | Start with |
 | --- | --- |

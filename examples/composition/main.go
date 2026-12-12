@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 )
@@ -26,14 +26,22 @@ const (
 	renameAny authz.Permission = "rename:any"
 )
 
-// main simulates two verified actors and a list of devices.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run simulates two verified actors and a list of devices.
+func run() error {
 	access, err := authz.NewRoles(
 		operator.Can(renameOwn),
 		admin.Can(renameAny).Inherits(operator),
 	)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	current := member{7, 1, access.Grants(operator)}
 	resolve := func(context.Context) (member, bool) { return current, true }
@@ -51,17 +59,18 @@ func main() {
 	ctx := context.Background()
 	allowed, err := rename.CanMany(ctx, devices)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Operator:", allowed)
 	// Operator: [true false false false]
 	current.grants = access.Grants(admin)
 	allowed, err = rename.CanMany(ctx, devices)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Admin:", allowed)
 	// Admin: [true true false false]
+	return nil
 }
 
 // sameOrganization keeps tenant isolation outside the administrator override.

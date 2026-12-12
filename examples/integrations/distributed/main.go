@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"time"
 
@@ -20,8 +19,16 @@ const (
 	deviceRead authz.Permission = "device:read"
 )
 
-// main uses a unique namespace so running the example cannot edit live grants.
+// main reports failures after the example has released its resources.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run uses a unique namespace so running the example cannot edit live grants.
+func run() error {
 	ctx := context.Background()
 	store := cache.NewMemoryStore(ctx)
 	if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
@@ -31,25 +38,26 @@ func main() {
 	}
 	directory, err := authzcache.New(store, fmt.Sprintf("demo-%d", time.Now().UnixNano()), time.Minute)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	catalog := authz.Catalog{
 		Permissions: []authz.Permission{deviceRead},
 		Roles:       map[authz.Role][]authz.Permission{viewer: {deviceRead}},
 	}
 	if err := directory.PutCatalog(ctx, "north", catalog); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	for _, roles := range [][]authz.Role{{viewer}, {}} {
 		if err := directory.PutRoles(ctx, "north", "alice", roles); err != nil {
-			log.Fatal(err)
+			return err
 		}
 		err := read(ctx, directory, "north", "alice")
 		fmt.Println("Read device:", err == nil)
 		if err != nil && err != authz.ErrDenied {
-			log.Fatal(err)
+			return err
 		}
 	}
+	return nil
 }
 
 // read resolves the current assignments and definitions once per operation.

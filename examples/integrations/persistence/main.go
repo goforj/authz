@@ -5,7 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log"
+	"os"
 	"time"
 
 	"github.com/goforj/authz"
@@ -14,25 +14,33 @@ import (
 	"goforj.dev/cache"
 )
 
-// main keeps the example database private to one SQLite connection.
+// main reports failures after the example has released its resources.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run keeps the example database private to one SQLite connection.
+func run() error {
 	ctx := context.Background()
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if err := store.Migrate(ctx); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	store, err = store.WithCache(cache.NewMemoryStore(ctx), "demo", time.Minute)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	const viewer authz.Role = "viewer"
@@ -42,12 +50,13 @@ func main() {
 		authzadmin.Assign("alice", viewer),
 	)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	grants, err := store.Grants(ctx, "north", "alice")
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Can read:", grants.Can(read))
 	// Can read: true
+	return nil
 }

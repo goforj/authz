@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 )
@@ -23,14 +23,22 @@ const (
 	renameDevice authz.Permission = "rename"
 )
 
-// main simulates a worker resolving membership again after revocation.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run simulates a worker resolving membership again after revocation.
+func run() error {
 	access, err := authz.New(authz.Catalog{
 		Permissions: []authz.Permission{renameDevice},
 		Roles:       map[authz.Role][]authz.Permission{operator: {renameDevice}},
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	current := member{7, 1, []authz.Role{operator}}
 	resolve := func(context.Context) (member, bool) { return current, true }
@@ -39,16 +47,17 @@ func main() {
 	d := device{7, 1, "pump"}
 	visible, err := rename.Can(ctx, d)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Show button:", visible)
 	// Show button: true
 	current.roles = nil
 	if err := applyRename(ctx, rename, &d); err != nil && !authz.Refused(err) {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Device:", d.name)
 	// Device: pump
+	return nil
 }
 
 // renameRule combines a scoped permission and a record-specific constraint.

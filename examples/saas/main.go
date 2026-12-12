@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzadmin"
@@ -21,17 +21,25 @@ const (
 type session struct{ org, user string }
 type article struct{ org, author string }
 
-// main uses synthetic sessions in place of a verified sign-in and organization selection.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run uses synthetic sessions in place of a verified sign-in and organization selection.
+func run() error {
 	ctx := context.Background()
 	store := authzadmin.NewMemory()
 	if err := provision(ctx, store); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	pat := session{"north", "pat"}
 	view, err := review(ctx, store, pat)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Roles:", view.RoleNames())
 	// Roles: [lead manager publisher]
@@ -39,13 +47,13 @@ func main() {
 	// Permissions: [article.publish publishing.manage]
 	direct, err := view.SubjectsWithRole(publisher)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Assigned publisher:", direct)
 	// Assigned publisher: [bob]
 	publishers, err := view.SubjectsWithPermission(publish)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Publishing grants:", publishers)
 	// Publishing grants: [alice bob]
@@ -56,26 +64,27 @@ func main() {
 	draft := article{"north", "bob"}
 	allowed, err := publishRule(store, alice).Can(ctx, draft)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Alice can publish Bob's draft:", allowed)
 	// Alice can publish Bob's draft: true
 	if err := removePublisher(ctx, store, pat, view.Scope(), view.Revision(), "alice"); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	allowed, err = publishRule(store, alice).Can(ctx, draft)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("After revocation in north:", allowed)
 	// After revocation in north: false
 	south := session{"south", "alice"}
 	allowed, err = publishRule(store, south).Can(ctx, article{"south", "bob"})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Still allowed in south:", allowed)
 	// Still allowed in south: true
+	return nil
 }
 
 // provision seeds overlapping identities and role names in two separate organizations.

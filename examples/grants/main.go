@@ -3,13 +3,21 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 )
 
-// main separates application-wide grants from record-specific policy checks.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run separates application-wide grants from record-specific policy checks.
+func run() error {
 	const (
 		viewer   authz.Role       = "viewer"
 		reporter authz.Role       = "reporter"
@@ -26,7 +34,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	grants := access.Snapshot().Grants(viewer, reporter)
 	fmt.Println(grants.Permissions())
@@ -35,4 +43,5 @@ func main() {
 	// Export: true
 	fmt.Println(grants.Require(rename))
 	// authz: permission denied
+	return nil
 }

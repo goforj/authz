@@ -3,13 +3,21 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 )
 
-// main models two authorized editors starting from the same revision.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run models two authorized editors starting from the same revision.
+func run() error {
 	const (
 		viewer authz.Role       = "viewer"
 		read   authz.Permission = "read"
@@ -21,7 +29,7 @@ func main() {
 	}
 	access, err := authz.New(catalog)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	roles := []authz.Role{viewer}
 	before := access.Snapshot()
@@ -30,11 +38,12 @@ func main() {
 	edit := before.Catalog()
 	delete(edit.Roles, viewer)
 	if err := access.Replace(before.Revision(), edit); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("After:", access.Allows(roles, read))
 	// After: false
 	err = access.Replace(before.Revision(), catalog)
 	fmt.Println("Conflict:", err == authz.ErrConflict)
 	// Conflict: true
+	return nil
 }

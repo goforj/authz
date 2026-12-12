@@ -21,5 +21,7 @@ func main() {
 		return nil
 	})
 	fmt.Println("Owner:", rename.Require(ctx, device{7}) == nil)
+	// Owner: true
 	fmt.Println("Other account:", rename.Require(ctx, device{8}) == nil)
+	// Other account: false
 }

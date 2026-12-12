@@ -4,14 +4,22 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzadmin"
 )
 
-// main runs as a trusted provisioning job with independent authority to edit roles.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run runs as a trusted provisioning job with independent authority to edit roles.
+func run() error {
 	const (
 		editor  authz.Role       = "editor"
 		publish authz.Permission = "article:publish"
@@ -21,15 +29,16 @@ func main() {
 	north := store.Scope("north")
 	roles := north.As("provisioner")
 	if err := roles.CreateRole(ctx, editor, publish); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if err := roles.Assign(ctx, "alice", editor); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	view, err := north.Read(ctx)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("Can publish:", view.Allows("alice", publish))
 	// Can publish: true
+	return nil
 }

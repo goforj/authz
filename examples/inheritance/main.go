@@ -3,13 +3,21 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"os"
 
 	"github.com/goforj/authz"
 )
 
-// main removes export from a parent role and refreshes the member's grants.
+// main reports command failures to the shell.
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// run removes export from a parent role and refreshes the member's grants.
+func run() error {
 	const (
 		viewer     authz.Role       = "viewer"
 		editorRole authz.Role       = "editor"
@@ -24,8 +32,9 @@ func main() {
 	fmt.Println("Before:", before.Grants(editorRole).Permissions())
 	// Before: [export read rename]
 	if err := access.ReplaceRoles(before.Revision(), viewer.Can(read), editor); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Println("After:", access.Grants(editorRole).Permissions())
 	// After: [read rename]
+	return nil
 }

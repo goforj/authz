@@ -30,6 +30,8 @@ Use `MustNew` for definitions in code. Invalid definitions panic at startup. For
 
 Commit your `go.mod` and `go.sum` to keep the same version across builds.
 
+The following snippets return errors to the caller. See the [runnable examples](#runnable-examples) for complete programs.
+
 | When you need to | Start with |
 | --- | --- |
 | Check ownership or tenant boundaries on a record | [Typed policies](#bind--can--require--refused) |
@@ -206,7 +208,13 @@ A delayed write to the old revision cannot restore the grant at the current revi
 
 ## Runnable examples
 
-Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite examples need a C compiler and cgo.
+Run the quick start from the repository root. The examples use synthetic identities and require no credentials.
+
+```sh
+go -C examples/quickstart run .
+```
+
+Replace `quickstart` with any directory below, including paths such as `integrations/identity`. The SQLite examples need a C compiler and cgo.
 
 {{programs}}
 

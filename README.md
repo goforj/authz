@@ -64,6 +64,8 @@ Use `MustNew` for definitions in code. Invalid definitions panic at startup. For
 
 Commit your `go.mod` and `go.sum` to keep the same version across builds.
 
+The following snippets return errors to the caller. See the [runnable examples](#runnable-examples) for complete programs.
+
 | When you need to | Start with |
 | --- | --- |
 | Check ownership or tenant boundaries on a record | [Typed policies](#bind--can--require--refused) |
@@ -114,19 +116,19 @@ access, err := authz.New(authz.Catalog{
 	Roles:       map[authz.Role][]authz.Permission{viewer: {devices.Read}},
 })
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 snapshot := access.Snapshot()
 if err := snapshot.ValidatePermissions(devices.Read, devices.Rename); err != nil {
-	log.Fatal(err)
+	return err
 }
 if err := snapshot.ValidateRoles(viewer); err != nil {
-	log.Fatal(err)
+	return err
 }
 roles := []authz.Role{viewer}
 allowed, err := access.Check(roles, devices.Rename)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Rename allowed:", allowed)
 // Rename allowed: false
@@ -159,7 +161,7 @@ access, err := authz.New(authz.Catalog{
 	},
 })
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 grants := access.Snapshot().Grants(viewer, reporter)
 fmt.Println(grants.Permissions())
@@ -207,7 +209,7 @@ access, err := authz.NewRoles(
 	admin.Can(renameAny).Inherits(operator),
 )
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 current := member{7, 1, access.Grants(operator)}
 resolve := func(context.Context) (member, bool) { return current, true }
@@ -247,14 +249,14 @@ devices := []device{
 ctx := context.Background()
 allowed, err := rename.CanMany(ctx, devices)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Operator:", allowed)
 // Operator: [true false false false]
 current.grants = access.Grants(admin)
 allowed, err = rename.CanMany(ctx, devices)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Admin:", allowed)
 // Admin: [true true false false]
@@ -278,7 +280,7 @@ catalog := authz.Catalog{
 }
 access, err := authz.New(catalog)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 roles := []authz.Role{viewer}
 before := access.Snapshot()
@@ -287,7 +289,7 @@ fmt.Println("Before:", before.Allows(roles, read))
 edit := before.Catalog()
 delete(edit.Roles, viewer)
 if err := access.Replace(before.Revision(), edit); err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("After:", access.Allows(roles, read))
 // After: false
@@ -317,7 +319,7 @@ before := access.Snapshot()
 fmt.Println("Before:", before.Grants(editorRole).Permissions())
 // Before: [export read rename]
 if err := access.ReplaceRoles(before.Revision(), viewer.Can(read), editor); err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("After:", access.Grants(editorRole).Permissions())
 // After: [read rename]
@@ -363,13 +365,13 @@ ctx := context.Background()
 d := device{7, 1, "pump"}
 visible, err := rename.Can(ctx, d)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Show button:", visible)
 // Show button: true
 current.roles = nil
 if err := applyRename(ctx, rename, &d); err != nil && !authz.Refused(err) {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Device:", d.name)
 // Device: pump
@@ -415,14 +417,14 @@ store := authzadmin.NewMemory()
 north := store.Scope("north")
 roles := north.As("provisioner")
 if err := roles.CreateRole(ctx, editor, publish); err != nil {
-	log.Fatal(err)
+	return err
 }
 if err := roles.Assign(ctx, "alice", editor); err != nil {
-	log.Fatal(err)
+	return err
 }
 view, err := north.Read(ctx)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Can publish:", view.Allows("alice", publish))
 // Can publish: true
@@ -449,19 +451,19 @@ first, err := store.Apply(ctx, "north", "setup", 0,
 	authzadmin.Assign("alice", editor),
 )
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 current, err := store.Apply(ctx, "north", "pat", first.Revision(),
 	authzadmin.Revoke(viewer, read),
 )
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("After edit by", current.Actor(), current.Allows("alice", read))
 // After edit by pat false
 previous, err := store.At(ctx, "north", first.Revision())
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Previous grant path:", previous.Explain("alice", read).Path)
 // Previous grant path: [editor viewer]
@@ -480,13 +482,13 @@ fmt.Println("Permissions:", view.Permissions())
 // Permissions: [article.publish publishing.manage]
 direct, err := view.SubjectsWithRole(publisher)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Assigned publisher:", direct)
 // Assigned publisher: [bob]
 publishers, err := view.SubjectsWithPermission(publish)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Publishing grants:", publishers)
 // Publishing grants: [alice bob]
@@ -509,7 +511,7 @@ Call `store.Grants(ctx, scope, subject)` for one member. To cache those reads, c
 ```go
 store, err = store.WithCache(cache.NewMemoryStore(ctx), "demo", time.Minute)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 
 const viewer authz.Role = "viewer"
@@ -519,11 +521,11 @@ _, err = store.Apply(ctx, "north", "setup", 0,
 	authzadmin.Assign("alice", viewer),
 )
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 grants, err := store.Grants(ctx, "north", "alice")
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 fmt.Println("Can read:", grants.Can(read))
 // Can read: true
@@ -554,23 +556,25 @@ if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
 }
 directory, err := authzcache.New(store, fmt.Sprintf("demo-%d", time.Now().UnixNano()), time.Minute)
 if err != nil {
-	log.Fatal(err)
+	return err
 }
 catalog := authz.Catalog{
 	Permissions: []authz.Permission{deviceRead},
 	Roles:       map[authz.Role][]authz.Permission{viewer: {deviceRead}},
 }
 if err := directory.PutCatalog(ctx, "north", catalog); err != nil {
-	log.Fatal(err)
+	return err
 }
 for _, roles := range [][]authz.Role{{viewer}, {}} {
 	if err := directory.PutRoles(ctx, "north", "alice", roles); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	err := read(ctx, directory, "north", "alice")
 	fmt.Println("Read device:", err == nil)
+	// Read device: true
+	// Read device: false
 	if err != nil && err != authz.ErrDenied {
-		log.Fatal(err)
+		return err
 	}
 }
 ```
@@ -640,25 +644,31 @@ A delayed write to the old revision cannot restore the grant at the current revi
 
 ## Runnable examples
 
-Run these commands from the repository root. The examples use synthetic identities and require no credentials. The SQLite examples need a C compiler and cgo.
+Run the quick start from the repository root. The examples use synthetic identities and require no credentials.
 
-- [`composition`](examples/composition/main.go) checks an owner and a scoped administrator against the same devices. Run `go -C examples/composition run .`
-- [`editor`](examples/editor/main.go) revokes a grant and detects a stale edit. Run `go -C examples/editor run .`
-- [`explain`](examples/explain/main.go) traces a permission to the role that granted it. Run `go -C examples/explain run .`
-- [`grants`](examples/grants/main.go) combines two roles for one member and lists effective permissions. Run `go -C examples/grants run .`
-- [`grouped`](examples/grouped/main.go) validates role and permission names against a device catalog. Run `go -C examples/grouped run .`
-- [`inheritance`](examples/inheritance/main.go) revokes an inherited grant while preserving a direct permission. Run `go -C examples/inheritance run .`
-- [`administration`](examples/integrations/administration/main.go) edits roles and membership with an audit trail in SQLite. Run `go -C examples/integrations/administration run .`
-- [`casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy. Run `go -C examples/integrations/casbin run .`
-- [`distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis. Run `go -C examples/integrations/distributed run .`
-- [`identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal. Run `go -C examples/integrations/identity run .`
-- [`persistence`](examples/integrations/persistence/main.go) reads revisioned permissions from SQLite through GoForj Cache. Run `go -C examples/integrations/persistence run .`
-- [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision. Run `go -C examples/management run .`
-- [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation. Run `go -C examples/policy run .`
-- [`quickstart`](examples/quickstart/main.go) checks a member's inherited permissions. Run `go -C examples/quickstart run .`
-- [`saas`](examples/saas/main.go) reviews publishing access across two organizations and revokes a membership. Run `go -C examples/saas run .`
-- [`scoped`](examples/scoped/main.go) provisions a role and assigns it within one organization. Run `go -C examples/scoped run .`
-- [`web`](examples/web/main.go) exercises a protected HTTP handler without opening a port. Run `go -C examples/web run .`
+```sh
+go -C examples/quickstart run .
+```
+
+Replace `quickstart` with any directory below, including paths such as `integrations/identity`. The SQLite examples need a C compiler and cgo.
+
+- [`composition`](examples/composition/main.go) checks an owner and a scoped administrator against the same devices.
+- [`editor`](examples/editor/main.go) revokes a grant and detects a stale edit.
+- [`explain`](examples/explain/main.go) traces a permission to the role that granted it.
+- [`grants`](examples/grants/main.go) combines two roles for one member and lists effective permissions.
+- [`grouped`](examples/grouped/main.go) validates role and permission names against a device catalog.
+- [`inheritance`](examples/inheritance/main.go) revokes an inherited grant while preserving a direct permission.
+- [`integrations/administration`](examples/integrations/administration/main.go) edits roles and membership with an audit trail in SQLite.
+- [`integrations/casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy.
+- [`integrations/distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis.
+- [`integrations/identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal.
+- [`integrations/persistence`](examples/integrations/persistence/main.go) reads revisioned permissions from SQLite through GoForj Cache.
+- [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision.
+- [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation.
+- [`quickstart`](examples/quickstart/main.go) checks a member's inherited permissions.
+- [`saas`](examples/saas/main.go) reviews publishing access across two organizations and revokes a membership.
+- [`scoped`](examples/scoped/main.go) provisions a role and assigns it within one organization.
+- [`web`](examples/web/main.go) exercises a protected HTTP handler without opening a port.
 
 ## Development
 

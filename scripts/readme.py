@@ -4,6 +4,8 @@ import re
 import sys
 import textwrap
 
+from check_example import check_example
+
 root = Path(__file__).resolve().parents[1]
 text = (root / "docs/README.md.tmpl").read_text()
 examples = root / "examples"
@@ -12,9 +14,11 @@ for file in sorted(examples.rglob("main.go")):
     name = file.parent.name
     source = file.read_text()
     path = file.parent.relative_to(root)
+    check_example(file.relative_to(root), source, (file.parent / "output.txt").read_text())
     description = source.splitlines()[0].split(" ", 3)[3]
-    programs.append(f"- [`{name}`]({path}/main.go) {description} Run `go -C {path} run .`")
-    body = source.split("func main() {\n")[1].split("\n}")[0]
+    programs.append(f"- [`{file.parent.relative_to(examples).as_posix()}`]({path}/main.go) {description}")
+    entry = "func run() error {" if "func run() error {" in source else "func main() {"
+    body = source.split(entry + "\n", 1)[1].split("\n}", 1)[0].removesuffix("\n\treturn nil")
     if name == "quickstart":
         body = source[source.index("package main"):]
     if name == "composition":
@@ -28,8 +32,8 @@ for file in sorted(examples.rglob("main.go")):
     if name == "web":
         body = body.split("\n\tr := httptest")[0]
     if name == "policy":
+        usage = body[body.index("\trename := renameRule"):]
         body = source[source.index("func renameRule"):].strip()
-        usage = source[source.index("\trename := renameRule"):source.index("\n}", source.index("\trename := renameRule"))]
         body += "\n```\n\nAfter binding the rule, simulate a role change before the worker runs.\n\n```go\n" + textwrap.dedent(usage)
     if name == "administration":
         service = (file.parent / "service.go").read_text()

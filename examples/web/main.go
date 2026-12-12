@@ -35,5 +35,8 @@ func main() {
 		}
 		handler.ServeHTTP(w, req)
 		fmt.Println(w.Code)
+		// 401
+		// 403
+		// 204
 	}
 }

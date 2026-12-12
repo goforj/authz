@@ -571,6 +571,8 @@ for _, roles := range [][]authz.Role{{viewer}, {}} {
 	}
 	err := read(ctx, directory, "north", "alice")
 	fmt.Println("Read device:", err == nil)
+	// Read device: true
+	// Read device: false
 	if err != nil && err != authz.ErrDenied {
 		return err
 	}

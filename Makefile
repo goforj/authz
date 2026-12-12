@@ -14,7 +14,8 @@ integrations:
 
 .PHONY: generate check-generated
 generate:
-	python3 scripts/readme.py
+	python3 -B scripts/readme.py
 
 check-generated:
-	python3 scripts/readme.py --check
+	python3 -B scripts/readme.py --check
+	python3 -B scripts/test_check_example.py

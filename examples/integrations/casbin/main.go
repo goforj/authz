@@ -67,6 +67,8 @@ func run() error {
 			return err
 		}
 		fmt.Println(org, ok)
+		// north true
+		// south false
 	}
 	return nil
 }

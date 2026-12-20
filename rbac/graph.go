@@ -3,7 +3,6 @@ package rbac
 import (
 	"context"
 	"hash/maphash"
-	"sync"
 	"sync/atomic"
 
 	"github.com/goforj/authz"
@@ -15,17 +14,17 @@ import (
 type graphs struct {
 	seed   maphash.Seed
 	source driver.Backend
-	slots  [256]graphSlot
+	slots  [256]atomic.Pointer[graph]
+	loads  flights[graphKey, *graph]
 }
 
-type graphSlot struct {
-	mu      sync.Mutex
-	current atomic.Pointer[graph]
+type graphKey struct {
+	scope    string
+	revision uint64
 }
 
 type graph struct {
-	scope    string
-	revision uint64
+	graphKey
 	snapshot authz.Snapshot
 }
 
@@ -39,10 +38,13 @@ func (g *graphs) grants(ctx context.Context, s *Store, scope, subject string, n 
 		n = head
 	}
 	slot := &g.slots[maphash.String(g.seed, scope)%uint64(len(g.slots))]
-	entry := slot.current.Load()
-	if entry == nil || entry.scope != scope || entry.revision != n {
+	key := graphKey{scope, n}
+	entry := slot.Load()
+	if entry == nil || entry.graphKey != key {
 		var err error
-		entry, err = slot.refresh(ctx, s, scope, n)
+		entry, err = g.loads.load(ctx, key, func() (*graph, error) {
+			return refresh(ctx, s, slot, key)
+		})
 		if err != nil {
 			return authz.Grants{}, err
 		}
@@ -57,18 +59,20 @@ func (g *graphs) grants(ctx context.Context, s *Store, scope, subject string, n 
 	return entry.snapshot.Grants(roles...), nil
 }
 
-// refresh coalesces concurrent first reads without serializing hits on other scopes.
-func (slot *graphSlot) refresh(ctx context.Context, s *Store, scope string, n uint64) (*graph, error) {
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-	if old := slot.current.Load(); old != nil && old.scope == scope && old.revision == n {
+// refresh rechecks the slot after joining the flight. A slow read must not
+// evict another graph that filled the same slot while this query was running.
+func refresh(ctx context.Context, s *Store, slot *atomic.Pointer[graph], key graphKey) (*graph, error) {
+	old := slot.Load()
+	if old != nil && old.graphKey == key {
 		return old, nil
 	}
-	v, err := s.read(ctx, scope, n, membership{})
+	v, err := s.read(ctx, key.scope, key.revision, membership{})
 	if err != nil {
 		return nil, err
 	}
-	entry := &graph{scope, n, v.snapshot}
-	slot.current.Store(entry)
+	entry := &graph{key, v.snapshot}
+	if old == nil || old.scope != key.scope || old.revision < key.revision {
+		slot.CompareAndSwap(old, entry)
+	}
 	return entry, nil
 }

@@ -32,6 +32,6 @@ return db.Transaction(ctx, func(tx orm.DB) error {
 })
 ```
 
-The outer transaction owns commit and rollback. Borrowed sessions use Project migrations and reject shared caches. Configure a routed ORM session yourself before passing it to `New`. For a committed pool, see [cache consistency and measured costs](../../docs/scale.md).
+The outer transaction owns commit and rollback. Borrowed sessions use Project migrations and reject shared caches. Configure a routed ORM session yourself before passing it to `New`. A policy or a before or after hook can make the visible rows depend on the caller. With any of those configured, `Open` runs each lookup through ORM and rejects `WithCache`. Logging and observation alone still allow caching. See [cache consistency and measured costs](../../docs/scale.md).
 
 Run `sh rbac/ormrbac/generate.sh` from the repository root after changing the schema or model definitions. The generator uses SQLite and the pinned ormgen release. Run it again with `-check` to verify the generated queries.

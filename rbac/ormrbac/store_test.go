@@ -108,3 +108,65 @@ func TestPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRequestVisibility keeps cached graph and membership reads from skipping per-request ORM checks.
+func TestRequestVisibility(t *testing.T) {
+	ctx := t.Context()
+	pool, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	base, err := ormrbac.Open(pool, orm.Config{Dialect: orm.SQLite}, "authz_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Apply(ctx, "north", "owner", 0, rbac.Create("reader", "read"), rbac.Assign("alice", "reader")); err != nil {
+		t.Fatal(err)
+	}
+
+	type restricted struct{}
+	limited := context.WithValue(ctx, restricted{}, true)
+	reject := errors.New("blocked by application")
+	hook := func(ctx context.Context, _ orm.DB, e orm.Event) error {
+		if e.Table == "authz_role_permissions" && ctx.Value(restricted{}) == true {
+			return reject
+		}
+		return nil
+	}
+	policy := func(ctx context.Context, r orm.Route) ([]orm.Constraint, error) {
+		if r.Table == "authz_role_permissions" && ctx.Value(restricted{}) == true {
+			return []orm.Constraint{{Column: "permission_key", Value: "hidden"}}, nil
+		}
+		return nil, nil
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  orm.Config
+		want error
+	}{
+		{"policy", orm.Config{Dialect: orm.SQLite, Policy: policy}, nil},
+		{"before", orm.Config{Dialect: orm.SQLite, Hooks: orm.Hooks{Before: hook}}, reject},
+		{"after", orm.Config{Dialect: orm.SQLite, Hooks: orm.Hooks{After: hook}}, reject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := ormrbac.Open(pool, tc.cfg, "authz_")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g, err := store.Grants(ctx, "north", "alice"); err != nil || !g.Can("read") {
+				t.Fatal("warm", err)
+			}
+			if g, err := store.Grants(limited, "north", "alice"); !errors.Is(err, tc.want) || g.Can("read") {
+				t.Error("reused a graph across request policies", err)
+			}
+			if _, err := store.WithCache(nil, "test", time.Minute); err != rbac.ErrInvalid {
+				t.Error("accepted shared grants", err)
+			}
+		})
+	}
+}

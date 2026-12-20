@@ -1,10 +1,10 @@
 package rbac
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 	"time"
 
 	"github.com/goforj/authz"
@@ -19,7 +19,7 @@ func (s *Store) WithCache(cache authzcache.Store, namespace string, ttl time.Dur
 	if d, ok := s.backend.(adapter); ok && !d.Cacheable() {
 		return nil, ErrInvalid
 	}
-	directory, err := authzcache.New(grantSlots{cache, sha256.Sum256([]byte(namespace))}, namespace, ttl)
+	directory, err := authzcache.New(grantSlots{cache, grantPrefix(namespace)}, namespace, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -71,33 +71,15 @@ func (s *Store) cachedGrants(ctx context.Context, directory *authzcache.Director
 		return grants, err
 	}
 	key := fillKey{directory, scope, subject, rev}
-	pending := &fill{done: make(chan struct{})}
-	active, loaded := s.fills.LoadOrStore(key, pending)
-	if loaded {
-		other := active.(*fill)
-		select {
-		case <-ctx.Done():
-			return authz.Grants{}, ctx.Err()
-		case <-other.done:
-			return other.grants, other.err
-		}
-	}
-	defer s.fills.Delete(key)
-	defer close(pending.done)
-	pending.grants, pending.err = s.fill(ctx, key)
-	return pending.grants, pending.err
+	return s.fills.load(ctx, key, func() (authz.Grants, error) {
+		return s.fill(ctx, key)
+	})
 }
 
 type fillKey struct {
 	directory      *authzcache.Directory
 	scope, subject string
 	revision       uint64
-}
-
-type fill struct {
-	done   chan struct{}
-	grants authz.Grants
-	err    error
 }
 
 // fill rechecks the cache in case another request completed between the miss and registration.
@@ -169,13 +151,19 @@ func (s *Store) resolve(ctx context.Context, scope, subject string, rev uint64) 
 // displacing a newer value can only cause another miss.
 type grantSlots struct {
 	authzcache.Store
-	namespace [32]byte
+	prefix string
+}
+
+// grantPrefix keeps the cache namespace constant across the lifetime of the handle.
+func grantPrefix(namespace string) string {
+	digest := sha256.Sum256([]byte(namespace))
+	return "authz:slots:v1:" + hex.EncodeToString(digest[:]) + ":"
 }
 
 // slot distributes all subjects and revisions across a fixed key space.
 func (s grantSlots) slot(key string) string {
 	digest := sha256.Sum256([]byte(key))
-	return "authz:slots:v1:" + hex.EncodeToString(s.namespace[:]) + ":" + hex.EncodeToString(digest[:2])
+	return s.prefix + hex.EncodeToString(digest[:2])
 }
 
 // Get distinguishes eviction from a trusted cache failure.
@@ -184,11 +172,11 @@ func (s grantSlots) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	payload, match := strings.CutPrefix(string(value), key+"\x00")
+	payload, match := bytes.CutPrefix(value, []byte(key+"\x00"))
 	if !match {
 		return nil, false, nil
 	}
-	return []byte(payload), true, nil
+	return payload, true, nil
 }
 
 // Set publishes the key and its payload in one cache operation.

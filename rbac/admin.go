@@ -39,12 +39,14 @@ const maxBytes = 4 << 20
 type Store struct {
 	backend   backend
 	graphs    *graphs
-	fills     *sync.Map
+	fills     *flights[fillKey, authz.Grants]
 	directory *authzcache.Directory
 }
 
 // newStore shares in-flight cache reads even if a caller copies a Store value.
-func newStore(b backend) *Store { return &Store{backend: b, fills: new(sync.Map)} }
+func newStore(b backend) *Store {
+	return &Store{backend: b, fills: new(flights[fillKey, authz.Grants])}
+}
 
 // membership selects the assignment rows required by an operation. The zero
 // value needs only the role graph. Public views always include every member.

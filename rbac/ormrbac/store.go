@@ -21,7 +21,8 @@ func New(db orm.DB) *rbac.Store { return rbac.NewStore(&backend{db: db.Primary()
 
 // Open borrows a pool with the caller's ORM configuration. The prefix replaces
 // authz_ on the seven logical tables. A separate cache namespace is required
-// per database and prefix.
+// per database and prefix. A Policy or a Before or After hook may vary by
+// request, so these configurations skip compiled graphs and reject WithCache.
 func Open(pool *sql.DB, config orm.Config, prefix string) (*rbac.Store, error) {
 	schema, err := rbac.NewSQLWithPrefix(pool, rbac.Dialect(config.Dialect), prefix)
 	if err != nil {
@@ -35,12 +36,14 @@ func Open(pool *sql.DB, config orm.Config, prefix string) (*rbac.Store, error) {
 			return prefix + strings.TrimPrefix(logical, "authz_"), nil
 		}
 	}
-	return rbac.NewStore(&backend{db: orm.Open(pool, config).Primary(), schema: schema}), nil
+	cacheable := config.Policy == nil && config.Hooks.Before == nil && config.Hooks.After == nil
+	return rbac.NewStore(&backend{db: orm.Open(pool, config).Primary(), schema: schema, cacheable: cacheable}), nil
 }
 
 type backend struct {
-	db     orm.DB
-	schema *rbac.Store
+	db        orm.DB
+	schema    *rbac.Store
+	cacheable bool
 }
 
 // Migrate uses the same DDL and legacy backfill as existing SQL installations.
@@ -51,8 +54,8 @@ func (b *backend) Migrate(ctx context.Context) error {
 	return b.schema.Migrate(ctx)
 }
 
-// Cacheable excludes borrowed sessions, which may observe uncommitted revisions.
-func (b *backend) Cacheable() bool { return b.schema != nil }
+// Cacheable excludes borrowed sessions and request-dependent ORM checks.
+func (b *backend) Cacheable() bool { return b.cacheable }
 
 // Head uses the composite primary key to read the most recent revision.
 func (b *backend) Head(ctx context.Context, scope string) (uint64, error) {

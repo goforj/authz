@@ -176,7 +176,9 @@ Pass an existing database pool to `rbac.NewSQL` with `rbac.SQLite`, `rbac.MySQL`
 
 ### NewCached · Lookup
 
-Wrap the SQL or ORM store once at startup. By default, `rbac.NewCached` checks the primary revision on each lookup and caches only members who use the application. It compiles each active organization's roles once per revision. Supply `Store: cache.NewMemoryStore(ctx)` from `goforj.dev/cache` for in-process assignments.
+Wrap the SQL or ORM store once at startup. By default, `rbac.NewCached` loads an organization's roles on first use and caches each member's assignments on demand. Supply `Store: cache.NewMemoryStore(ctx)` from `goforj.dev/cache` to keep them in memory.
+
+Each lookup checks the revision on the primary database. Concurrent requests for the same organization can share a query that starts after they arrive. If another server revokes access, the next lookup sees the change without waiting for cache expiry.
 
 The [ORM example](examples/integrations/loading/main.go) owns every write through one store, so it can set `SingleWriter: true` to skip database reads on warm requests. Leave it off when an independent worker, another server or a separate transaction can edit access.
 

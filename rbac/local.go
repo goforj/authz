@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goforj/authz"
@@ -162,11 +163,16 @@ type localCache struct {
 }
 
 type localScope struct {
-	mu      sync.RWMutex
-	current *localRevision
-	epoch   uint64
-	loads   flights[uint64, struct{}]
-	fills   flights[memberKey, []authz.Role]
+	checks  revisions
+	current atomic.Pointer[localRevision]
+
+	// mu protects publication and bulk maps. PerUser readers pin an
+	// immutable graph and recheck its identity after reading the driver.
+	mu    sync.RWMutex
+	puts  map[string]int
+	epoch uint64
+	loads flights[uint64, struct{}]
+	fills flights[memberKey, []authz.Role]
 }
 
 type localRevision struct {
@@ -259,7 +265,7 @@ func (s Scope) ExternalWrite(write func() error) error {
 func (e *localScope) load(ctx context.Context, s *Store, scope string, minimum uint64) error {
 	_, err := e.loads.load(ctx, minimum, func() (struct{}, error) {
 		e.mu.RLock()
-		current, epoch := e.current, e.epoch
+		current, epoch := e.current.Load(), e.epoch
 		e.mu.RUnlock()
 		if current != nil && current.revision >= minimum {
 			return struct{}{}, nil
@@ -274,8 +280,8 @@ func (e *localScope) load(ctx context.Context, s *Store, scope string, minimum u
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if e.epoch == epoch && (e.current == nil || e.current.revision < v.revision) {
-			e.current = &localRevision{v.revision, v.snapshot, v.data.Roles, members, rand.Text()}
+		if latest := e.current.Load(); e.epoch == epoch && (latest == nil || latest.revision < v.revision) {
+			e.current.Store(&localRevision{v.revision, v.snapshot, v.data.Roles, members, rand.Text()})
 		}
 		return struct{}{}, nil
 	})
@@ -290,10 +296,8 @@ func (c *localCache) lookup(ctx context.Context, s *Store, scope, subject string
 	}
 	var minimum uint64
 	if c.verify || c.writing(scope) {
-		entry.mu.RLock()
-		previous := entry.current
-		entry.mu.RUnlock()
-		head, err := s.backend.head(ctx, scope)
+		previous := entry.current.Load()
+		head, err := entry.checks.head(ctx, s.backend, scope)
 		if err != nil {
 			return Member{}, err
 		}
@@ -330,20 +334,25 @@ func (c *localCache) lookup(ctx context.Context, s *Store, scope, subject string
 	}
 }
 
-// cached reads the graph and membership together. Publication replaces whole
-// assignment slices, so a pinned reader can keep using its slice after unlock.
+// cached keeps slow drivers outside the publication lock. Another writer can
+// replace a membership under the same key, so check the graph again after I/O.
 func (e *localScope) cached(ctx context.Context, c *localCache, subject string, minimum uint64) (*localRevision, []authz.Role, error) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	current := e.current
+	if c.mode != PerUser {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+	}
+	current := e.current.Load()
 	if current == nil || current.revision < minimum {
 		return nil, nil, nil
 	}
-	if c.mode == PerUser && current.revision != 0 {
-		roles, err := c.directory.Roles(ctx, current.namespace, subject)
-		return current, roles, err
+	if c.mode != PerUser || current.revision == 0 {
+		return current, current.members[subject], nil
 	}
-	return current, current.members[subject], nil
+	roles, err := c.directory.Roles(ctx, current.namespace, subject)
+	if err == nil && e.current.Load() != current {
+		return nil, nil, nil
+	}
+	return current, roles, err
 }
 
 var errChanged = errors.New("rbac: membership changed during lookup")
@@ -365,12 +374,33 @@ func (e *localScope) fill(ctx context.Context, s *Store, scope string, key membe
 	if err = key.revision.snapshot.ValidateRoles(roles...); err != nil {
 		return nil, err
 	}
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if e.current != key.revision {
+	e.mu.Lock()
+	if e.current.Load() != key.revision {
+		e.mu.Unlock()
 		return nil, errChanged
 	}
-	return roles, s.local.directory.PutRoles(ctx, key.revision.namespace, key.subject, roles)
+	if e.puts == nil {
+		e.puts = make(map[string]int)
+	}
+	e.puts[key.subject]++
+	e.mu.Unlock()
+	defer e.finishPut(key.subject)
+	err = s.local.directory.PutRoles(ctx, key.revision.namespace, key.subject, roles)
+	if err == nil && e.current.Load() != current {
+		return nil, errChanged
+	}
+	return roles, err
+}
+
+// finishPut tracks only writes still in the driver. Several generations can
+// be filling the same subject during an unrelated change to the scope.
+func (e *localScope) finishPut(subject string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.puts[subject]--
+	if e.puts[subject] == 0 {
+		delete(e.puts, subject)
+	}
 }
 
 // assignments skips a second catalog load once the scope is resident.
@@ -395,24 +425,15 @@ func (s *Store) assignments(ctx context.Context, scope string, n uint64, subject
 	}
 }
 
-// publish updates only active members. Gaps or uncertain commits force a fresh
-// primary read instead of reusing a possibly revoked permission.
+// publish writes through active memberships after commit. Other requests
+// can reload from the primary while a slow cache driver acknowledges the edit.
 func (c *localCache) publish(ctx context.Context, scope string, next View, changes []Change, committed bool) {
 	e := c.find(scope)
 	if e == nil {
 		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.epoch++
-	old := e.current
-	if old == nil || old.revision >= next.revision {
-		return
-	}
-	// Retire the old snapshot before calling the driver. Even a panic during
-	// publication must force a reload after the commit.
-	e.current = nil
-	if !committed || old.revision+1 != next.revision {
+	pending, epoch := e.advance(c.mode, next, changes, committed)
+	if pending == nil {
 		return
 	}
 	for _, change := range changes {
@@ -420,22 +441,59 @@ func (c *localCache) publish(ctx context.Context, scope string, next View, chang
 		if subject == "" {
 			continue
 		}
-		roles := next.data.Members[subject]
-		if c.mode != PerUser {
-			if len(roles) == 0 {
-				delete(old.members, subject)
-			} else {
-				old.members[subject] = roles
-			}
-			continue
-		}
-		_, err := c.directory.Roles(ctx, old.namespace, subject)
+		_, err := c.directory.Roles(ctx, pending.namespace, subject)
 		if err == authzcache.ErrMiss {
 			continue
 		}
-		if err != nil || c.directory.PutRoles(ctx, old.namespace, subject, roles) != nil {
+		if err != nil || c.directory.PutRoles(ctx, pending.namespace, subject, next.data.Members[subject]) != nil {
 			return
 		}
 	}
-	e.current = &localRevision{next.revision, next.snapshot, next.data.Roles, old.members, old.namespace}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.epoch == epoch && e.current.Load() == nil {
+		e.current.Store(pending)
+	}
+}
+
+// advance publishes in-memory edits immediately. Gaps, uncertain commits or
+// a pending fill for an edited member retire the namespace. A delayed write
+// to that namespace can never supply assignments for the new revision.
+func (e *localScope) advance(mode LoadMode, next View, changes []Change, committed bool) (*localRevision, uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.epoch++
+	old := e.current.Load()
+	if old == nil || old.revision >= next.revision {
+		return nil, 0
+	}
+	e.current.Store(nil)
+	if !committed || old.revision+1 != next.revision {
+		return nil, 0
+	}
+	var refresh bool
+	for _, change := range changes {
+		subject := change.members.subject
+		if subject == "" {
+			continue
+		}
+		if mode == PerUser {
+			if e.puts[subject] != 0 {
+				return nil, 0
+			}
+			refresh = true
+			continue
+		}
+		if roles := next.data.Members[subject]; len(roles) == 0 {
+			delete(old.members, subject)
+		} else {
+			old.members[subject] = roles
+		}
+	}
+	current := &localRevision{next.revision, next.snapshot, next.data.Roles, old.members, old.namespace}
+	if refresh {
+		return current, e.epoch
+	}
+	e.current.Store(current)
+	return nil, 0
 }

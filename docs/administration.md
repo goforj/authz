@@ -103,7 +103,9 @@ if err != nil {
 }
 ```
 
-Use `roles` for reads and edits. The default checks the primary revision on every lookup. A new revision from another writer reloads that scope on demand. Concurrent misses on the same store share a graph load and a fill for each requested member. A warm lookup normally needs one revision query.
+Use `roles` for reads and edits. By default a warm lookup checks the scope's revision on the primary database. When two revision queries for the same scope are already running, later callers share the next query. A request that arrives after a revocation cannot join a query that started before the change.
+
+A new revision from another writer reloads that scope on demand. Concurrent misses on the same store share the role graph load and one assignment query per requested member. If the caller loading an entry cancels, callers that are still waiting can retry. Database and cache failures stop the lookup.
 
 In a request, use `member, err := roles.Lookup(ctx, scope, subject)`. Stop on error. `member.Roles` holds direct assignments, `member.Grants` includes inherited permissions and `member.Revision` pins both. A user can hold a role that grants nothing. For a permission check alone, call `roles.Grants(ctx, scope, subject)` once and use `grants.Require("read")` at the action.
 
@@ -131,7 +133,7 @@ Bulk modes keep complete assignments in process memory. They ignore `Store` and 
 
 ### When one store owns every write
 
-Set `SingleWriter: true` with any loading mode only when all edits go through the returned handle. With a memory store, warm lookups then use no SQL. Concurrent editors can share this handle. An edit commits first, publishes the new role graph and updates any affected warm assignments before returning. A failed cache update after commit retires the affected scope. The next lookup reloads it from the primary.
+Set `SingleWriter: true` with any loading mode only when all edits go through the returned handle. With a memory store, warm lookups then use no SQL. Concurrent editors can share this handle. Edits commit to the database before the store updates the role graph and affected warm assignments. A lookup that overlaps a cache update can reload the scope from the primary. If an edit races with a pending fill for the same member or the update fails, the store discards that scope's cached state. A delayed cache write cannot restore the old permission.
 
 Independent writers include another server, a CLI process, the original `source` and an ORM transaction opened elsewhere. Leave `SingleWriter` off for those deployments. The membership TTL controls retention. It cannot detect a changed role graph or a missing revocation.
 
@@ -151,7 +153,7 @@ For shared authorization across processes, connect each process to the same SQL 
 
 Both cached lookup methods read the latest revision from the authoritative store and look up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup.
 
-Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If cancellation occurs while a driver publishes a cache entry, the entry can remain valid for other requests. The canceled caller receives no grants. If the shared fill fails, waiters receive the error. If the loader panics, its caller sees the panic and waiters receive an error. Both cached and uncached lookups discard results when they observe cancellation. Other processes can fill the same immutable revision independently.
+Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If cancellation occurs while a driver publishes a cache entry, the entry can remain valid for other requests. The canceled caller receives no grants. If the loader's own context cancels the fill, other callers can retry with their own contexts. For other failures, waiters receive the error. If the loader panics, its caller sees the panic and waiters receive an error. Both cached and uncached lookups discard results when they observe cancellation. Other processes can fill the same immutable revision independently.
 
 Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
 

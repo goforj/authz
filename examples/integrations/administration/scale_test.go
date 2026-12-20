@@ -138,6 +138,7 @@ func TestScale(t *testing.T) {
 				cases = append(cases, workload{name: "orm-hot", roles: native, cached: true, hot: true},
 					workload{name: "orm-cold", roles: native, cached: true, cold: true},
 					workload{name: "orm-local-hot", roles: native, local: true, hot: true},
+					workload{name: "orm-local-checked-hot", roles: native, local: true, checked: true, hot: true},
 					workload{name: "orm-local-cold", roles: native, local: true, cold: true})
 			}
 			cases = append(cases, workload{name: "orm-mixed", roles: native, cached: true, mixed: true},
@@ -338,7 +339,9 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	switch {
 	case !mixed && meter.rows.Load() != membershipReads:
 		t.Fatalf("%d targeted queries returned %d membership rows", membershipReads, meter.rows.Load())
-	case tc.local && tc.hot && meter.Load() != 0:
+	case tc.checked && tc.hot && (meter.Load() < 1 || meter.Load() > reads || membershipReads != 0):
+		t.Fatalf("expected only fresh revision checks, got %d queries and %d assignment reads", meter.Load(), membershipReads)
+	case tc.local && tc.hot && !tc.checked && meter.Load() != 0:
 		t.Fatalf("warm local lookup issued %d SQL statements", meter.Load())
 	case tc.local && !tc.checked && !mixed && meter.Load() > membershipReads+int64(5*tenants):
 		t.Fatal("reloaded a role graph or queried a revision on a warm request")

@@ -324,7 +324,7 @@ func TestLocalErrors(t *testing.T) {
 	denied(authz.ErrUnknownRole)
 	d.record.Members["ann"] = []authz.Role{"reader"}
 	requireMember(t, s, "ann", 1, []authz.Role{"reader"}, "read")
-	current := s.local.find("north").current
+	current := s.local.find("north").current.Load()
 	if err := s.local.directory.PutRoles(ctx, current.namespace, "ann", []authz.Role{"unknown"}); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestLocalErrors(t *testing.T) {
 	if err := s.Scope("north").As("admin").Remove(ctx, "ann", "reader"); err != nil {
 		t.Fatal(err)
 	}
-	if s.local.find("north").current != nil {
+	if s.local.find("north").current.Load() != nil {
 		t.Fatal("reused a failed publication")
 	}
 	cache.failure = nil
@@ -398,7 +398,7 @@ func TestLocalBound(t *testing.T) {
 	if err := first.load(ctx, s, "north", 1); err != nil {
 		t.Fatal(err)
 	}
-	if roles, err := first.fill(ctx, s, "north", memberKey{first.current, "ann"}); err != nil || len(roles) != 1 {
+	if roles, err := first.fill(ctx, s, "north", memberKey{first.current.Load(), "ann"}); err != nil || len(roles) != 1 {
 		t.Fatal(roles, err)
 	}
 	if _, err := first.fill(ctx, s, "north", memberKey{new(localRevision), "ann"}); err != errChanged {
@@ -411,7 +411,7 @@ func TestLocalBound(t *testing.T) {
 		t.Fatal("scope limit")
 	}
 	requireMember(t, s, "ann", 2, []authz.Role{"reader"}, "read")
-	if first.current.namespace == s.local.find("north").current.namespace {
+	if first.current.Load().namespace == s.local.find("north").current.Load().namespace {
 		t.Fatal("assignment namespace reused")
 	}
 	if roles, err := s.assignments(ctx, "north", 1, "ann"); err != nil || len(roles) != 0 {
@@ -420,7 +420,7 @@ func TestLocalBound(t *testing.T) {
 	s.local.publish(ctx, "north", View{revision: 1}, nil, true)
 	requireMember(t, s, "ann", 2, []authz.Role{"reader"}, "read")
 	s.local.publish(ctx, "north", View{revision: 4}, nil, true)
-	if s.local.find("north").current != nil {
+	if s.local.find("north").current.Load() != nil {
 		t.Fatal("missed a revision gap")
 	}
 	requireMember(t, s, "ann", 2, []authz.Role{"reader"}, "read")

@@ -32,12 +32,7 @@ func (b *backend) Append(ctx context.Context, scope string, n uint64, before, af
 				return err
 			}
 		}
-		for f, pos := range opened {
-			if err := insert(ctx, tx, scope, rev, f, int64(pos)); err != nil {
-				return err
-			}
-		}
-		return nil
+		return insertFacts(ctx, tx, scope, rev, opened)
 	})
 	if claimFailed {
 		if current, e := b.Head(ctx, scope); e == nil && current >= n {
@@ -81,19 +76,41 @@ func expire(ctx context.Context, tx orm.DB, scope string, n int64, f driver.Fact
 	return rbac.ErrInvalid
 }
 
-// insert starts a new interval without changing the previous revision.
-func insert(ctx context.Context, tx orm.DB, scope string, n int64, f driver.Fact, pos int64) error {
-	switch f.Kind {
-	case driver.RoleName:
-		return tx.Query[records.Role]().Insert(ctx, &records.Role{ScopeKey: scope, Revision: n, RoleKey: f.Owner})
-	case driver.PermissionName:
-		return tx.Query[records.Permission]().Insert(ctx, &records.Permission{ScopeKey: scope, Revision: n, PermissionKey: f.Owner})
-	case driver.Grant:
-		return tx.Query[records.Grant]().Insert(ctx, &records.Grant{ScopeKey: scope, Revision: n, RoleKey: f.Owner, PermissionKey: f.Target, PositionIndex: pos})
-	case driver.ParentRole:
-		return tx.Query[records.Parent]().Insert(ctx, &records.Parent{ScopeKey: scope, Revision: n, RoleKey: f.Owner, ParentKey: f.Target, PositionIndex: pos})
-	case driver.Assignment:
-		return tx.Query[records.Assignment]().Insert(ctx, &records.Assignment{ScopeKey: scope, Revision: n, SubjectKey: f.Owner, RoleKey: f.Target, PositionIndex: pos})
+// insertFacts groups each relationship by model. InsertMany handles dialect
+// parameter limits and verifies that the database accepted every row.
+func insertFacts(ctx context.Context, tx orm.DB, scope string, n int64, opened map[driver.Fact]int) error {
+	var roles []records.Role
+	var permissions []records.Permission
+	var grants []records.Grant
+	var parents []records.Parent
+	var assignments []records.Assignment
+	for f, pos := range opened {
+		switch f.Kind {
+		case driver.RoleName:
+			roles = append(roles, records.Role{ScopeKey: scope, Revision: n, RoleKey: f.Owner})
+		case driver.PermissionName:
+			permissions = append(permissions, records.Permission{ScopeKey: scope, Revision: n, PermissionKey: f.Owner})
+		case driver.Grant:
+			grants = append(grants, records.Grant{ScopeKey: scope, Revision: n, RoleKey: f.Owner, PermissionKey: f.Target, PositionIndex: int64(pos)})
+		case driver.ParentRole:
+			parents = append(parents, records.Parent{ScopeKey: scope, Revision: n, RoleKey: f.Owner, ParentKey: f.Target, PositionIndex: int64(pos)})
+		case driver.Assignment:
+			assignments = append(assignments, records.Assignment{ScopeKey: scope, Revision: n, SubjectKey: f.Owner, RoleKey: f.Target, PositionIndex: int64(pos)})
+		default:
+			return rbac.ErrInvalid
+		}
 	}
-	return rbac.ErrInvalid
+	if err := tx.Query[records.Role]().InsertMany(ctx, roles); err != nil {
+		return err
+	}
+	if err := tx.Query[records.Permission]().InsertMany(ctx, permissions); err != nil {
+		return err
+	}
+	if err := tx.Query[records.Grant]().InsertMany(ctx, grants); err != nil {
+		return err
+	}
+	if err := tx.Query[records.Parent]().InsertMany(ctx, parents); err != nil {
+		return err
+	}
+	return tx.Query[records.Assignment]().InsertMany(ctx, assignments)
 }

@@ -44,7 +44,9 @@ func TestStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			upgrade(t, db, tc.dialect)
+			for _, adapter := range []string{"sql", "orm"} {
+				t.Run("upgrade-"+adapter, func(t *testing.T) { upgrade(t, db, tc.dialect, adapter) })
+			}
 			open := func() *authzadmin.Store {
 				db, err := sql.Open(tc.driver, tc.dsn)
 				if err != nil {
@@ -75,6 +77,7 @@ func TestStores(t *testing.T) {
 			t.Run("native", func(t *testing.T) { contract(t, native(), native(), native) })
 			t.Run("mixed", func(t *testing.T) { contract(t, writer, native(), open) })
 			t.Run("native-history", func(t *testing.T) { compareHistory(t, native(), reader) })
+			t.Run("sql-history-native-reader", func(t *testing.T) { compareHistory(t, writer, native()) })
 		})
 	}
 }
@@ -223,12 +226,20 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	}
 }
 
+// openAdapter uses the same prefix and pool for the SQL and ORM contracts.
+func openAdapter(db *sql.DB, dialect authzadmin.Dialect, prefix, adapter string) (*authzadmin.Store, error) {
+	if adapter == "orm" {
+		return ormrbac.Open(db, orm.Config{Dialect: orm.Dialect(dialect)}, prefix)
+	}
+	return authzadmin.NewSQLWithPrefix(db, dialect, prefix)
+}
+
 // upgrade simulates an interrupted import, then checks history and incremental membership changes.
-func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
+func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect, adapter string) {
 	t.Helper()
 	ctx := context.Background()
 	prefix := fmt.Sprintf("legacy_%d_", time.Now().UnixNano())
-	store, err := authzadmin.NewSQLWithPrefix(db, dialect, prefix)
+	store, err := openAdapter(db, dialect, prefix, adapter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +338,13 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 // TestIgnoredWrite checks that a database silently skipping a write cannot
 // publish an audit entry or make a revocation appear to have succeeded.
 func TestIgnoredWrite(t *testing.T) {
+	for _, adapter := range []string{"sql", "orm"} {
+		t.Run(adapter, func(t *testing.T) { checkIgnoredWrites(t, adapter) })
+	}
+}
+
+// checkIgnoredWrites verifies rollback at each stage of a change.
+func checkIgnoredWrites(t *testing.T, adapter string) {
 	for _, tc := range []struct{ table, op string }{
 		{"revisions", "INSERT"}, {"audit_log", "INSERT"}, {"subject_roles", "UPDATE"}, {"role_permissions", "INSERT"},
 	} {
@@ -338,7 +356,7 @@ func TestIgnoredWrite(t *testing.T) {
 			}
 			defer db.Close()
 			db.SetMaxOpenConns(1)
-			store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+			store, err := openAdapter(db, authzadmin.SQLite, "authz_", adapter)
 			if err != nil {
 				t.Fatal(err)
 			}

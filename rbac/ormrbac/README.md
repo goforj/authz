@@ -1,6 +1,6 @@
 # GoForj ORM role storage
 
-Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Until both modules are published, use local replacements for the parent and this directory.
+Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Install the nested module with `go get github.com/goforj/authz/rbac/ormrbac@<revision>`. Use the commit or tag that contains the adapter. Go selects the matching parent dependency.
 
 ## Open a store
 

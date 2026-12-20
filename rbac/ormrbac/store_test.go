@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -168,5 +169,43 @@ func TestRequestVisibility(t *testing.T) {
 				t.Error("accepted shared grants", err)
 			}
 		})
+	}
+}
+
+// TestBulkAssignments keeps batch provisioning from running one ORM operation per subject.
+func TestBulkAssignments(t *testing.T) {
+	ctx := t.Context()
+	pool, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	var writes int
+	cfg := orm.Config{Dialect: orm.SQLite, Hooks: orm.Hooks{Observe: func(e orm.Event, _ time.Duration, err error) {
+		if e.Table == "authz_subject_roles" && e.Operation == "create" && err == nil {
+			writes++
+		}
+	}}}
+	store, err := ormrbac.Open(pool, cfg, "authz_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	changes := []rbac.Change{rbac.Create("reader", "read")}
+	for i := range 300 {
+		changes = append(changes, rbac.Assign(strconv.Itoa(i), "reader"))
+	}
+	if _, err := store.Apply(ctx, "north", "owner", 0, changes...); err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.Read(ctx, "north")
+	if err != nil || len(view.Subjects()) != 300 || !view.Allows("299", "read") {
+		t.Fatal(err)
+	}
+	if writes != 1 {
+		t.Fatalf("got %d ORM create operations for one assignment batch", writes)
 	}
 }

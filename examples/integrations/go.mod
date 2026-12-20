@@ -8,7 +8,7 @@ require (
 	github.com/casbin/casbin/v2 v2.135.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/goforj/auth v0.0.0-20261210210251-9d3b0f8df938
-	github.com/goforj/authz v0.2.1-0.20261220194018-74e44d49ef96
+	github.com/goforj/authz v0.2.1-0.20261220203804-63f772a09649
 	github.com/goforj/authz/rbac/ormrbac v0.0.0
 	github.com/gomodule/redigo v1.9.3
 	github.com/jackc/pgx/v5 v5.13.0

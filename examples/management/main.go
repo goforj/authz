@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 )
 
 // main reports command failures to the shell.
@@ -26,18 +26,18 @@ func run() error {
 		read   authz.Permission = "device:read"
 	)
 	ctx := context.Background()
-	store := authzadmin.NewMemory()
+	store := rbac.NewMemory()
 	first, err := store.Apply(ctx, "north", "setup", 0,
-		authzadmin.Create(viewer, read),
-		authzadmin.Create(editor),
-		authzadmin.Inherit(editor, viewer),
-		authzadmin.Assign("alice", editor),
+		rbac.Create(viewer, read),
+		rbac.Create(editor),
+		rbac.Inherit(editor, viewer),
+		rbac.Assign("alice", editor),
 	)
 	if err != nil {
 		return err
 	}
 	current, err := store.Apply(ctx, "north", "pat", first.Revision(),
-		authzadmin.Revoke(viewer, read),
+		rbac.Revoke(viewer, read),
 	)
 	if err != nil {
 		return err

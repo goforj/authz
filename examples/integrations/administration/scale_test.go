@@ -24,11 +24,19 @@ import (
 	"goforj.dev/orm"
 )
 
-type queryMeter struct{ atomic.Int64 }
+type readerKey struct{}
+
+type queryMeter struct {
+	atomic.Int64
+	memberships atomic.Int64
+}
 
 // TraceQueryStart counts actual PostgreSQL calls from both adapters.
-func (m *queryMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (m *queryMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	m.Add(1)
+	if ctx.Value(readerKey{}) != nil && strings.Contains(data.SQL, "authz_subject_roles") {
+		m.memberships.Add(1)
+	}
 	return ctx
 }
 
@@ -37,16 +45,7 @@ func (*queryMeter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDa
 
 type cacheMeter struct {
 	authzcache.Store
-	hits, puts atomic.Int64
-}
-
-// Get counts cache hits including the second check during a concurrent fill.
-func (c *cacheMeter) Get(ctx context.Context, k string) ([]byte, bool, error) {
-	v, ok, err := c.Store.Get(ctx, k)
-	if ok {
-		c.hits.Add(1)
-	}
-	return v, ok, err
+	puts atomic.Int64
 }
 
 // Set counts the number of published grant entries.
@@ -57,8 +56,13 @@ func (c *cacheMeter) Set(ctx context.Context, k string, v []byte, ttl time.Durat
 
 // TestScale runs only against a disposable PostgreSQL schema requested by the operator.
 func TestScale(t *testing.T) {
-	if os.Getenv("AUTHZ_SCALE") != "1" || os.Getenv("AUTHZ_POSTGRES_DSN") == "" {
+	mode := os.Getenv("AUTHZ_SCALE")
+	if (mode != "1" && mode != "long") || os.Getenv("AUTHZ_POSTGRES_DSN") == "" {
 		t.Skip("set AUTHZ_SCALE=1 and AUTHZ_POSTGRES_DSN")
+	}
+	load := scaleLoad{operations: 4096, concurrency: 32, edits: 8}
+	if mode == "long" {
+		load = scaleLoad{operations: 65536, concurrency: 128, edits: 128}
 	}
 	cfg, err := pgx.ParseConfig(os.Getenv("AUTHZ_POSTGRES_DSN"))
 	if err != nil {
@@ -100,16 +104,36 @@ func TestScale(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, tc := range []struct {
-				name   string
-				roles  *rbac.Store
-				cached bool
-			}{
-				{"sql", raw, false}, {"orm", native, false}, {"sql-cache", raw, true}, {"orm-cache", native, true},
-			} {
-				t.Run(tc.name, func(t *testing.T) { measureScale(t, meter, tc.roles, size.users, size.tenants, tc.cached, false) })
+			cases := []workload{
+				{name: "sql", roles: raw},
+				{name: "orm", roles: native},
+				{name: "sql-cache", roles: raw, cached: true},
+				{name: "orm-cache", roles: native, cached: true},
 			}
-			t.Run("orm-mixed", func(t *testing.T) { measureScale(t, meter, native, size.users, size.tenants, true, true) })
+			if size.users == 1000000 {
+				cases = append(cases, workload{name: "orm-hot", roles: native, cached: true, hot: true},
+					workload{name: "orm-cold", roles: native, cached: true, cold: true})
+			}
+			cases = append(cases, workload{name: "orm-mixed", roles: native, cached: true, mixed: true})
+			var edits int
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					if tc.mixed {
+						edits = load.edits
+					}
+					measureScale(t, meter, tc, size.users, size.tenants, load)
+				})
+			}
+			var active, history int
+			if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM authz_subject_roles WHERE end_revision IS NULL").Scan(&active); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM authz_audit_log").Scan(&history); err != nil {
+				t.Fatal(err)
+			}
+			if active != size.users || history != size.tenants+2*edits {
+				t.Fatalf("unexpected persisted edits: %d active assignments, %d audit records", active, history)
+			}
 		})
 	}
 }
@@ -133,11 +157,22 @@ func seedScale(t *testing.T, db *sql.DB, users, tenants int) {
 	}
 }
 
-// measureScale mixes a hot working set with uniform cold requests and an independent revocation writer.
-func measureScale(t *testing.T, meter *queryMeter, roles *rbac.Store, users, tenants int, cached, mixed bool) {
-	const concurrency = 32
-	const operations = 4096
+type scaleLoad struct {
+	operations, concurrency, edits int
+}
+
+type workload struct {
+	name                     string
+	roles                    *rbac.Store
+	cached, mixed, hot, cold bool
+}
+
+// measureScale separates a skewed directory from repeated hot keys and entirely new keys.
+func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants int, load scaleLoad) {
+	concurrency, operations := load.concurrency, load.operations
+	roles, cached, mixed := tc.roles, tc.cached, tc.mixed
 	ctx := t.Context()
+	reader := context.WithValue(ctx, readerKey{}, true)
 	cm := &cacheMeter{Store: cache.NewMemoryStore(ctx)}
 	if cached {
 		var err error
@@ -149,17 +184,29 @@ func measureScale(t *testing.T, meter *queryMeter, roles *rbac.Store, users, ten
 	rng := rand.New(rand.NewPCG(17, 91))
 	ids := make([]int, operations)
 	for i := range ids {
-		if i%5 == 0 {
+		if tc.cold {
+			ids[i] = i
+		} else if !tc.hot && i%5 == 0 {
 			ids[i] = rng.IntN(users)
 		} else {
 			ids[i] = rng.IntN(64)
 		}
+	}
+	if tc.hot {
+		for id := range 64 {
+			g, err := roles.Grants(ctx, strconv.Itoa(id%tenants), strconv.Itoa(id))
+			if err != nil || !g.Can("read") {
+				t.Fatal("warm read", err)
+			}
+		}
+		cm.puts.Store(0)
 	}
 	times := make([]time.Duration, operations)
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	meter.Store(0)
+	meter.memberships.Store(0)
 	var workers sync.WaitGroup
 	var completed, writes atomic.Int64
 	var longest time.Duration
@@ -167,7 +214,7 @@ func measureScale(t *testing.T, meter *queryMeter, roles *rbac.Store, users, ten
 	if mixed {
 		workers.Go(func() {
 			edit := roles.Scope("0").As("benchmark")
-			for i := 0; i < 8; i++ {
+			for range load.edits {
 				if err := edit.Assign(ctx, "temporary", "reader"); err != nil {
 					t.Error(err)
 					return
@@ -194,7 +241,7 @@ func measureScale(t *testing.T, meter *queryMeter, roles *rbac.Store, users, ten
 			for i := w; i < operations; i += concurrency {
 				id := ids[i]
 				then := time.Now()
-				g, err := roles.Grants(ctx, strconv.Itoa(id%tenants), strconv.Itoa(id))
+				g, err := roles.Grants(reader, strconv.Itoa(id%tenants), strconv.Itoa(id))
 				times[i] = time.Since(then)
 				if g.Require("write") == nil {
 					writes.Add(1)
@@ -210,21 +257,40 @@ func measureScale(t *testing.T, meter *queryMeter, roles *rbac.Store, users, ten
 	workers.Wait()
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
-	if completed.Load() != operations {
+	var retained runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&retained)
+	runtime.KeepAlive(roles)
+	runtime.KeepAlive(ids)
+	reads := int64(operations)
+	if completed.Load() != reads {
 		t.Fatal("incomplete workload")
 	}
-	if !mixed && tenants == 1 && strings.HasSuffix(t.Name(), "/orm") && meter.Load() > 2*operations+5 {
-		t.Fatal("reloaded a warm role graph")
-	}
-	if !mixed && cached && tenants == 1 && meter.Load() > operations*23/10 {
-		t.Fatal("excessive warm database traffic")
+	membershipReads := meter.memberships.Load()
+	// A populated slot may hold a different key. Only count reads that avoided membership SQL.
+	effectiveHits := reads - membershipReads
+	if membershipReads > reads || (!cached && effectiveHits != 0) || (cached && !mixed && cm.puts.Load() != membershipReads) {
+		t.Fatalf("inconsistent database or cache counters: %d reads, %d membership queries, %d fills", reads, membershipReads, cm.puts.Load())
 	}
 	slices.Sort(times)
-	t.Logf("ops/s=%.0f p50=%s p95=%s p99=%s allocs/op=%d bytes/op=%d heap_delta=%d queries/op=%.3f hits=%d fills=%d max_post_revoke_check=%s", operations/elapsed.Seconds(), times[operations/2], times[operations*95/100], times[operations*99/100], (after.Mallocs-before.Mallocs)/operations, (after.TotalAlloc-before.TotalAlloc)/operations, int64(after.HeapAlloc)-int64(before.HeapAlloc), float64(meter.Load())/operations, cm.hits.Load(), cm.puts.Load(), longest)
-	if !mixed && meter.Load() > 6*operations {
+	t.Logf("requests=%d workers=%d ops/s=%.0f p50=%s p95=%s p99=%s allocs/op=%d bytes/op=%d heap_delta=%d retained_delta=%d queries/op=%.3f effective_hits=%d hit_rate=%.2f%% fills=%d max_post_revoke_check=%s",
+		reads, concurrency, float64(reads)/elapsed.Seconds(),
+		times[operations/2], times[operations*95/100], times[operations*99/100],
+		(after.Mallocs-before.Mallocs)/uint64(reads), (after.TotalAlloc-before.TotalAlloc)/uint64(reads),
+		int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(retained.HeapAlloc)-int64(before.HeapAlloc),
+		float64(meter.Load())/float64(reads), effectiveHits, 100*float64(effectiveHits)/float64(reads), cm.puts.Load(), longest)
+	switch {
+	case tc.cold && effectiveHits != 0:
+		t.Fatal("unique cold subjects unexpectedly avoided membership queries")
+	case tc.hot && effectiveHits < reads*99/100:
+		t.Fatal("prewarmed subjects missed the 99 percent hit budget")
+	case cached && !mixed && !tc.cold && effectiveHits < reads*7/10:
+		t.Fatal("skewed workload missed the 70 percent hit budget")
+	case !mixed && tenants == 1 && tc.name == "orm" && meter.Load() > 2*reads+5:
+		t.Fatal("reloaded a warm role graph")
+	case !mixed && cached && tenants == 1 && meter.Load() > reads*23/10:
+		t.Fatal("excessive warm database traffic")
+	case !mixed && meter.Load() > 6*reads:
 		t.Fatal("exceeded six statements per cold lookup")
-	}
-	if cached && !mixed && cm.hits.Load() < operations*7/10 {
-		t.Fatal("hot working set missed its 70 percent hit budget")
 	}
 }

@@ -443,18 +443,18 @@ const (
 	read   authz.Permission = "device:read"
 )
 ctx := context.Background()
-store := authzadmin.NewMemory()
+store := rbac.NewMemory()
 first, err := store.Apply(ctx, "north", "setup", 0,
-	authzadmin.Create(viewer, read),
-	authzadmin.Create(editor),
-	authzadmin.Inherit(editor, viewer),
-	authzadmin.Assign("alice", editor),
+	rbac.Create(viewer, read),
+	rbac.Create(editor),
+	rbac.Inherit(editor, viewer),
+	rbac.Assign("alice", editor),
 )
 if err != nil {
 	return err
 }
 current, err := store.Apply(ctx, "north", "pat", first.Revision(),
-	authzadmin.Revoke(viewer, read),
+	rbac.Revoke(viewer, read),
 )
 if err != nil {
 	return err
@@ -519,8 +519,8 @@ if err != nil {
 const viewer authz.Role = "viewer"
 const read authz.Permission = "device:read"
 _, err = store.Apply(ctx, "north", "setup", 0,
-	authzadmin.Create(viewer, read),
-	authzadmin.Assign("alice", viewer),
+	rbac.Create(viewer, read),
+	rbac.Assign("alice", viewer),
 )
 if err != nil {
 	return err

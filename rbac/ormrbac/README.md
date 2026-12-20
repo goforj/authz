@@ -1,6 +1,10 @@
 # GoForj ORM role storage
 
-Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Install the nested module with `go get github.com/goforj/authz/rbac/ormrbac@<revision>`. Use the commit or tag that contains the adapter. Go selects the matching parent dependency.
+Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Go selects the matching parent dependency when you install the nested module. To try the adapter before its first tag, use this revision.
+
+```sh
+go get github.com/goforj/authz/rbac/ormrbac@78a56e758c8c
+```
 
 ## Open a store
 
@@ -20,7 +24,7 @@ Use `roles.Scope("north").As("provisioner")` only after checking the editor's au
 
 ## Share a transaction
 
-Import `github.com/goforj/authz/rbac` for changes. In the same transaction that provisions an account, assign the new identifier to an existing role.
+Assign the new account to an existing role in the transaction that provisions it. Return the assignment error to roll back both changes.
 
 ```go
 return db.Transaction(ctx, func(tx orm.DB) error {

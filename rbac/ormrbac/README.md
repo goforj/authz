@@ -3,7 +3,7 @@
 Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Go selects the matching parent dependency when you install the nested module. To try the adapter before its first tag, use this revision.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@2c99b44ea830
+go get github.com/goforj/authz/rbac/ormrbac@5b1ac3a641a2
 ```
 
 ## Open a store
@@ -13,7 +13,7 @@ Import `github.com/goforj/authz/rbac/ormrbac` and `goforj.dev/orm`. Pass your ex
 ```go
 roles, err := ormrbac.Open(pool, orm.Config{Dialect: orm.Postgres}, "authz_")
 if err != nil {
-    return err
+	return err
 }
 return roles.Migrate(ctx)
 ```
@@ -24,7 +24,7 @@ Use `roles.Scope("north").As("provisioner")` only after checking the editor's au
 
 ## Cache active members
 
-After migration, pass the result of `Open` to `rbac.NewCached`. The [runnable SQLite example](../../examples/integrations/loading/main.go) uses GoForj Cache. The default loads one user at a time and checks the primary revision on each request.
+After migration, pass the result of `Open` to `rbac.NewCached`. The [runnable SQLite example](../../examples/integrations/loading/main.go) uses GoForj Cache. The default loads one user at a time. If several requests need the same scope, they can share a primary revision query that starts after they arrive.
 
 ```go
 return rbac.NewCached(ctx, roles, rbac.CacheConfig{

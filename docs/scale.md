@@ -1,8 +1,10 @@
 # Authorization lookup costs
 
-Start with [per-user loading](administration.md#cache-active-members) for a large directory. With 64 active users in a scope of one million, `PerUser` read 64 assignments. Both bulk modes read one million. In exchange, the bulk modes could serve any member of that scope from memory.
+Start with [per-user loading](administration.md#cache-active-members) for a large directory. With 64 active users in a scope of one million, `PerUser` read 64 assignments. Both bulk modes read one million. They could then resolve any member of that scope without another assignment query.
 
-The default checks the primary revision on each lookup. In the single-tenant run with one million users and skewed traffic, that configuration served 51,561 reads per second. The same workload reached 289,608 reads per second with `SingleWriter: true`. Use that setting only if the same handle coordinates every write. An independent writer can otherwise revoke a role without the reader seeing the change.
+By default, each lookup checks the primary database for a new revision. Concurrent callers in the same tenant can share a query that starts after they arrive. With one million users and 128 readers in one tenant, the default served 156,062 lookups per second and averaged 0.228 SQL statements per lookup. Spreading those users across 1,000 tenants gave callers fewer opportunities to share queries. The default served 42,742 lookups per second and averaged 1.172 statements per lookup.
+
+For the single tenant, `SingleWriter: true` served 163,847 lookups per second. Use that setting only if the same handle coordinates every write. An independent writer can otherwise revoke a role without the reader seeing the change.
 
 ## Reproduce the PostgreSQL run
 
@@ -11,7 +13,7 @@ Set `AUTHZ_POSTGRES_DSN` for a disposable PostgreSQL database whose user can cre
 ```sh
 AUTHZ_SCALE=long go -C examples/integrations test -timeout 15m -v -count=1 -run '^TestScale$' ./administration
 go -C examples/integrations test -run '^$' -bench '^BenchmarkGrants$' -benchmem -benchtime=400ms -count=3 ./administration
-go test -run '^$' -bench BenchmarkLookup -benchmem .
+go test -run '^$' -bench '^BenchmarkLookup$/^keys=8$/^stride=2$/^roles=1$/^device:0$/^bits$' -benchmem -benchtime=500ms -count=3 .
 ```
 
 The [workload](../examples/integrations/administration/scale_test.go) creates a private schema with one role assignment per subject and drops it on exit. The long run uses 65,536 requests and 128 workers per case. The two sweeps each visit one million distinct users. For a shorter run, use `AUTHZ_SCALE=1` for 4,096 requests and 32 workers per case without the sweeps. Both runs cap the pool at 32 connections.
@@ -24,116 +26,120 @@ Each run loads one scope, then repeats the same 64 lookups ten times. All 640 wa
 
 | Members in scope | Load | Startup | First 64 | SQL at startup | SQL on first pass | Assignment rows | Retained bytes |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | PerUser | 31.25 µs | 19.00 ms | 0 | 69 | 64 | 39,848 |
-| 1,000 | PerScope | 1.54 µs | 3.55 ms | 0 | 6 | 1,000 | 131,752 |
-| 1,000 | OnStartup | 2.74 ms | 19.62 µs | 6 | 0 | 1,000 | 127,904 |
-| 100,000 | PerUser | 10.42 µs | 10.88 ms | 0 | 69 | 64 | 26,504 |
-| 100,000 | PerScope | 3.67 µs | 52.92 ms | 0 | 6 | 100,000 | 9,485,728 |
-| 100,000 | OnStartup | 42.28 ms | 13.46 µs | 6 | 0 | 100,000 | 9,485,056 |
-| 1,000,000 | PerUser | 11.08 µs | 11.92 ms | 0 | 69 | 64 | 25,720 |
-| 1,000,000 | PerScope | 2.08 µs | 710.85 ms | 0 | 6 | 1,000,000 | 132,539,816 |
-| 1,000,000 | OnStartup | 605.12 ms | 30.96 µs | 6 | 0 | 1,000,000 | 132,538,896 |
+| 1,000 | PerUser | 20.25 µs | 12.76 ms | 0 | 69 | 64 | 48,416 |
+| 1,000 | PerScope | 20.08 µs | 1.96 ms | 0 | 6 | 1,000 | 130,048 |
+| 1,000 | OnStartup | 1.78 ms | 9.29 µs | 6 | 0 | 1,000 | 128,016 |
+| 100,000 | PerUser | 12.50 µs | 18.25 ms | 0 | 69 | 64 | 26,424 |
+| 100,000 | PerScope | 2.96 µs | 45.60 ms | 0 | 6 | 100,000 | 9,485,960 |
+| 100,000 | OnStartup | 41.73 ms | 12.04 µs | 6 | 0 | 100,000 | 9,485,120 |
+| 1,000,000 | PerUser | 23.50 µs | 15.10 ms | 0 | 69 | 64 | 26,248 |
+| 1,000,000 | PerScope | 3.58 µs | 862.10 ms | 0 | 6 | 1,000,000 | 132,687,368 |
+| 1,000,000 | OnStartup | 644.05 ms | 32.96 µs | 6 | 0 | 1,000,000 | 132,440,344 |
 
 Each of the two sweeps evicted 934,464 keys and retained 65,536. The test checked the underlying cache after every eviction. This limit applies across scopes on one handle. A longer TTL or a higher limit can increase memory use. Bulk modes retain whole scopes and have no per-user limit.
 
 ## Throughput and revocation
 
-Four in five requests sample 64 hot users. The rest sample the full population. Every reader checks an allowed read and a denied write. The test verifies the final membership and audit counts.
+In the skewed workload, four in five requests sample 64 hot users and the rest sample the full population. In the 1,000-tenant case those 64 users each belong to a different tenant. Every reader checks an allowed read and a denied write. The test verifies the final membership and audit counts.
 
 - `sql` and `orm` use persistent stores directly. The `-cache` variants use `WithCache` with revision-checked grants.
-- `orm-local` uses `NewCached` with `PerUser` and `SingleWriter: true`. The `-checked` and `-peer-mixed` variants use the default primary revision check.
+- `orm-local` uses `NewCached` with `PerUser` and `SingleWriter: true`. The `-checked`, `-checked-hot` and `-peer-mixed` variants use the default primary revision check.
 - `-hot` uses only 64 prewarmed users. `-cold` and `-sweep` start empty and visit each selected user once.
 - `-mixed` runs one writer alongside the readers. It assigns and removes a temporary membership 128 times in the long run and eight times in the short run. In `-peer-mixed` the writer uses a separate, uncached handle. Every check immediately after a committed removal must deny access.
 
-Hits count reader lookups that avoided membership SQL, including concurrent callers that shared a fill. SQL and fills include writer traffic. The last column measures the slowest first check after removal. The heap columns here and above show the change in process heap after garbage collection. Collection of earlier objects can cause negative deltas.
+Hits count reader lookups that avoided membership SQL, including concurrent callers that shared a fill. SQL and fills include writer traffic. The last column measures how long the slowest first check after removal took to return a denial. Every such check denied access. The heap columns here and above show the change in process heap after garbage collection. Collection of earlier objects can cause negative deltas.
 
 ### 1,000 users in one tenant
 
 | Path | Reads/s | p50 | p95 | p99 | Allocs/read | B/read | Heap MiB | SQL/read | Hits | Fills | After revoke |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sql | 10,461 | 11.20 ms | 19.18 ms | 24.29 ms | 228 | 15800 | 2.83 | 6.000 |  | 0 |  |
-| orm | 29,631 | 3.45 ms | 8.24 ms | 11.38 ms | 90 | 5888 | 0.01 | 2.000 |  | 0 |  |
-| sql-cache | 49,746 | 1.47 ms | 5.83 ms | 12.49 ms | 43 | 2467 | 0.40 | 1.082 | 98.36% | 1,075 |  |
-| orm-cache | 57,678 | 1.59 ms | 5.38 ms | 8.13 ms | 49 | 3029 | 0.08 | 1.017 | 98.35% | 1,084 |  |
-| orm-local | 1,923,938 | 1.63 µs | 9.38 µs | 2.07 ms | 6 | 237 | 0.17 | 0.015 | 98.47% | 1,000 |  |
-| orm-local-checked | 57,662 | 1.48 ms | 4.94 ms | 7.36 ms | 43 | 2532 | 0.25 | 1.015 | 98.47% | 1,000 |  |
-| orm-mixed | 36,915 | 1.79 ms | 6.09 ms | 8.69 ms | 67 | 4250 | 3.38 | 1.303 | 78.29% | 14,483 | 7.44 ms |
-| orm-local-mixed | 122,959 | 1.54 µs | 5.58 µs | 2.02 ms | 8 | 384 | -3.03 | 0.079 | 98.34% | 1,256 | 2.21 µs |
-| orm-local-peer-mixed | 34,243 | 1.89 ms | 6.49 ms | 10.30 ms | 63 | 3754 | 5.33 | 1.310 | 77.58% | 14,945 | 9.71 ms |
+| sql | 9,627 | 11.81 ms | 20.44 ms | 27.32 ms | 228 | 15803 | 2.82 | 6.000 |  | 0 |  |
+| orm | 26,301 | 3.80 ms | 9.72 ms | 15.32 ms | 90 | 5890 | 0.04 | 2.000 |  | 0 |  |
+| sql-cache | 48,718 | 1.60 ms | 6.47 ms | 12.34 ms | 43 | 2472 | 0.40 | 1.082 | 98.36% | 1,077 |  |
+| orm-cache | 63,057 | 1.48 ms | 4.97 ms | 7.46 ms | 49 | 3026 | 0.10 | 1.017 | 98.34% | 1,088 |  |
+| orm-local | 1,959,110 | 1.13 µs | 18.83 µs | 2.15 ms | 6 | 241 | 0.16 | 0.015 | 98.47% | 1,000 |  |
+| orm-local-checked | 338,036 | 345.67 µs | 611.42 µs | 961.71 µs | 7 | 301 | 0.24 | 0.045 | 98.47% | 1,000 |  |
+| orm-mixed | 33,806 | 1.83 ms | 6.24 ms | 8.92 ms | 65 | 4135 | 3.12 | 1.275 | 81.07% | 12,662 | 7.60 ms |
+| orm-local-mixed | 92,285 | 1.04 µs | 12.00 µs | 2.35 ms | 8 | 383 | -2.73 | 0.080 | 98.31% | 1,256 | 23.38 µs |
+| orm-local-peer-mixed | 61,425 | 539.58 µs | 1.68 ms | 2.69 ms | 27 | 1614 | 5.54 | 0.365 | 76.66% | 15,551 | 3.12 ms |
 
 ### 100,000 users in one tenant
 
 | Path | Reads/s | p50 | p95 | p99 | Allocs/read | B/read | Heap MiB | SQL/read | Hits | Fills | After revoke |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sql | 10,603 | 11.01 ms | 18.73 ms | 23.28 ms | 228 | 15746 | 0.00 | 6.000 |  | 0 |  |
-| orm | 27,026 | 3.74 ms | 9.83 ms | 15.36 ms | 90 | 5889 | -0.02 | 2.000 |  | 0 |  |
-| sql-cache | 30,532 | 1.89 ms | 13.98 ms | 19.11 ms | 81 | 5169 | 3.19 | 1.950 | 80.99% | 12,457 |  |
-| orm-cache | 44,234 | 1.84 ms | 6.29 ms | 9.30 ms | 61 | 3882 | 0.10 | 1.190 | 81.00% | 12,452 |  |
-| orm-local | 256,868 | 1.04 µs | 2.36 ms | 4.70 ms | 18 | 1024 | 1.14 | 0.189 | 81.08% | 12,400 |  |
-| orm-local-checked | 47,938 | 1.74 ms | 5.80 ms | 8.62 ms | 55 | 3323 | 1.98 | 1.189 | 81.08% | 12,400 |  |
-| orm-mixed | 34,190 | 1.90 ms | 6.41 ms | 9.25 ms | 70 | 4494 | 2.40 | 1.349 | 73.66% | 17,516 | 7.66 ms |
-| orm-local-mixed | 91,485 | 1.00 µs | 2.93 ms | 6.60 ms | 22 | 1247 | -0.50 | 0.272 | 79.04% | 12,656 | 2.12 µs |
-| orm-local-peer-mixed | 35,511 | 1.96 ms | 6.52 ms | 9.42 ms | 65 | 3912 | 3.89 | 1.346 | 73.99% | 17,299 | 6.89 ms |
+| sql | 9,665 | 11.72 ms | 20.55 ms | 26.87 ms | 228 | 15748 | 0.01 | 6.000 |  | 0 |  |
+| orm | 28,778 | 3.47 ms | 8.43 ms | 11.95 ms | 90 | 5891 | -0.00 | 2.000 |  | 0 |  |
+| sql-cache | 29,574 | 1.92 ms | 14.05 ms | 19.59 ms | 82 | 5186 | 3.17 | 1.950 | 81.00% | 12,453 |  |
+| orm-cache | 40,464 | 1.94 ms | 6.91 ms | 11.82 ms | 62 | 3897 | 0.06 | 1.190 | 81.00% | 12,453 |  |
+| orm-local | 246,821 | 959 ns | 2.91 ms | 5.72 ms | 19 | 1062 | 1.17 | 0.189 | 81.08% | 12,400 |  |
+| orm-local-checked | 125,912 | 854.58 µs | 2.08 ms | 3.61 ms | 19 | 1105 | 1.97 | 0.218 | 81.08% | 12,400 |  |
+| orm-mixed | 31,270 | 1.82 ms | 6.45 ms | 9.75 ms | 70 | 4496 | 2.29 | 1.344 | 74.17% | 17,182 | 6.92 ms |
+| orm-local-mixed | 80,971 | 958 ns | 2.51 ms | 5.42 ms | 23 | 1286 | -0.40 | 0.273 | 79.06% | 12,656 | 2.50 µs |
+| orm-local-peer-mixed | 65,181 | 732.58 µs | 2.00 ms | 2.82 ms | 28 | 1642 | 3.66 | 0.363 | 75.31% | 16,437 | 3.00 ms |
 
 ### 1,000,000 users in one tenant
 
 | Path | Reads/s | p50 | p95 | p99 | Allocs/read | B/read | Heap MiB | SQL/read | Hits | Fills | After revoke |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sql | 10,331 | 11.12 ms | 19.00 ms | 23.60 ms | 228 | 15747 | -0.01 | 6.000 |  | 0 |  |
-| orm | 28,887 | 3.57 ms | 8.85 ms | 14.56 ms | 90 | 5890 | 0.02 | 2.000 |  | 0 |  |
-| sql-cache | 28,116 | 1.96 ms | 14.56 ms | 20.18 ms | 83 | 5318 | 3.26 | 2.000 | 80.00% | 13,106 |  |
-| orm-cache | 44,533 | 1.77 ms | 6.29 ms | 9.28 ms | 62 | 3923 | 0.07 | 1.200 | 80.00% | 13,108 |  |
-| orm-local | 289,608 | 1.00 µs | 2.61 ms | 5.04 ms | 19 | 1070 | 1.21 | 0.200 | 80.03% | 13,090 |  |
-| orm-local-checked | 51,561 | 1.80 ms | 6.07 ms | 8.92 ms | 56 | 3367 | 2.07 | 1.200 | 80.03% | 13,090 |  |
-| orm-hot | 60,095 | 1.45 ms | 4.99 ms | 7.66 ms | 48 | 2941 | -2.28 | 1.000 | 100.00% | 0 |  |
-| orm-cold | 25,459 | 3.83 ms | 9.67 ms | 14.00 ms | 121 | 7936 | 11.54 | 2.000 | 0.00% | 65,536 |  |
-| orm-local-hot | 5,344,097 | 1.83 µs | 3.46 µs | 4.29 µs | 5 | 161 | -11.47 | 0.000 | 100.00% | 0 |  |
-| orm-local-cold | 57,924 | 1.47 ms | 4.97 ms | 7.43 ms | 75 | 4780 | 23.78 | 1.000 | 0.00% | 65,536 |  |
-| orm-mixed | 34,966 | 1.93 ms | 6.32 ms | 9.17 ms | 70 | 4473 | -9.42 | 1.345 | 74.07% | 17,249 | 12.29 ms |
-| orm-local-mixed | 75,365 | 1.04 µs | 2.91 ms | 6.25 ms | 23 | 1293 | -0.25 | 0.283 | 77.99% | 13,346 | 5.17 µs |
-| orm-local-peer-mixed | 33,879 | 1.91 ms | 6.49 ms | 10.38 ms | 66 | 3931 | 3.87 | 1.350 | 73.56% | 17,580 | 9.10 ms |
-| orm-local-sweep | 59,774 | 1.57 ms | 5.23 ms | 7.99 ms | 78 | 4551 | 25.44 | 1.000 | 0.00% | 1,000,000 |  |
+| sql | 9,651 | 11.81 ms | 20.78 ms | 27.34 ms | 228 | 15748 | -0.01 | 6.000 |  | 0 |  |
+| orm | 30,103 | 3.39 ms | 8.20 ms | 11.30 ms | 90 | 5890 | 0.03 | 2.000 |  | 0 |  |
+| sql-cache | 30,146 | 1.91 ms | 14.01 ms | 19.19 ms | 84 | 5344 | 3.23 | 2.000 | 80.00% | 13,106 |  |
+| orm-cache | 48,834 | 1.87 ms | 6.41 ms | 9.74 ms | 63 | 3949 | 0.10 | 1.200 | 80.00% | 13,105 |  |
+| orm-local | 163,847 | 958 ns | 2.82 ms | 5.55 ms | 19 | 1109 | 1.20 | 0.200 | 80.03% | 13,090 |  |
+| orm-local-checked | 156,062 | 666.17 µs | 1.61 ms | 2.88 ms | 20 | 1149 | 1.99 | 0.228 | 80.03% | 13,090 |  |
+| orm-hot | 56,971 | 1.57 ms | 5.40 ms | 8.46 ms | 48 | 2942 | -2.32 | 1.000 | 100.00% | 0 |  |
+| orm-cold | 28,105 | 3.59 ms | 8.73 ms | 12.48 ms | 124 | 8053 | 11.52 | 2.000 | 0.00% | 65,536 |  |
+| orm-local-hot | 4,709,103 | 2.29 µs | 4.54 µs | 5.58 µs | 5 | 161 | -11.47 | 0.000 | 100.00% | 0 |  |
+| orm-local-checked-hot | 347,074 | 303.13 µs | 502.79 µs | 895.54 µs | 6 | 227 | 0.06 | 0.029 | 100.00% | 0 |  |
+| orm-local-cold | 55,769 | 1.51 ms | 5.13 ms | 7.85 ms | 79 | 4981 | 23.78 | 1.000 | 0.00% | 65,536 |  |
+| orm-mixed | 33,612 | 1.88 ms | 6.25 ms | 9.03 ms | 70 | 4434 | -9.76 | 1.333 | 75.27% | 16,466 | 6.10 ms |
+| orm-local-mixed | 84,405 | 958 ns | 2.92 ms | 6.43 ms | 24 | 1350 | 0.10 | 0.286 | 77.76% | 13,346 | 2.46 µs |
+| orm-local-peer-mixed | 59,099 | 693.79 µs | 1.84 ms | 2.56 ms | 28 | 1640 | 3.58 | 0.362 | 75.37% | 16,397 | 3.79 ms |
+| orm-local-sweep | 56,230 | 1.67 ms | 5.60 ms | 8.57 ms | 82 | 4752 | 25.44 | 1.000 | 0.00% | 1,000,000 |  |
 
 ### 1,000,000 users in 1,000 tenants
 
 | Path | Reads/s | p50 | p95 | p99 | Allocs/read | B/read | Heap MiB | SQL/read | Hits | Fills | After revoke |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sql | 9,362 | 11.75 ms | 21.60 ms | 35.83 ms | 228 | 15748 | -0.02 | 6.000 |  | 0 |  |
-| orm | 19,930 | 3.84 ms | 13.59 ms | 19.91 ms | 145 | 9391 | 0.32 | 2.835 |  | 0 |  |
-| sql-cache | 29,555 | 1.96 ms | 14.68 ms | 21.20 ms | 83 | 5318 | 3.29 | 2.000 | 80.00% | 13,110 |  |
-| orm-cache | 37,396 | 1.79 ms | 12.21 ms | 17.07 ms | 99 | 6294 | 0.07 | 1.762 | 80.00% | 13,109 |  |
-| orm-local | 209,668 | 1.08 µs | 3.13 ms | 9.57 ms | 23 | 1363 | 3.58 | 0.276 | 80.03% | 13,090 |  |
-| orm-local-checked | 44,090 | 1.81 ms | 6.69 ms | 11.40 ms | 60 | 3623 | 4.41 | 1.261 | 80.03% | 13,090 |  |
-| orm-hot | 58,218 | 1.43 ms | 4.86 ms | 7.34 ms | 48 | 2941 | -2.28 | 1.000 | 100.00% | 0 |  |
-| orm-cold | 19,465 | 5.69 ms | 11.45 ms | 15.89 ms | 203 | 13143 | 11.49 | 3.217 | 0.00% | 65,536 |  |
-| orm-local-hot | 4,707,567 | 2.50 µs | 4.21 µs | 5.12 µs | 5 | 161 | -11.43 | 0.000 | 100.00% | 0 |  |
-| orm-local-cold | 51,950 | 1.43 ms | 5.72 ms | 11.24 ms | 81 | 5045 | 26.13 | 1.076 | 0.00% | 65,536 |  |
-| orm-mixed | 26,201 | 1.94 ms | 13.51 ms | 19.54 ms | 103 | 6530 | -10.76 | 1.851 | 79.89% | 13,437 | 26.45 ms |
-| orm-local-mixed | 81,294 | 1.08 µs | 2.98 ms | 11.04 ms | 26 | 1498 | 3.44 | 0.339 | 80.03% | 13,346 | 3.46 µs |
-| orm-local-peer-mixed | 32,933 | 1.80 ms | 7.02 ms | 13.38 ms | 64 | 3852 | 4.42 | 1.347 | 79.96% | 13,392 | 23.00 ms |
-| orm-local-sweep | 50,389 | 1.85 ms | 6.33 ms | 9.97 ms | 77 | 4523 | 27.83 | 1.005 | 0.00% | 1,000,000 |  |
+| sql | 9,856 | 11.81 ms | 20.54 ms | 26.45 ms | 228 | 15753 | -0.00 | 6.000 |  | 0 |  |
+| orm | 17,980 | 4.55 ms | 14.81 ms | 20.61 ms | 147 | 9479 | 0.29 | 2.846 |  | 0 |  |
+| sql-cache | 26,621 | 1.97 ms | 15.08 ms | 21.66 ms | 84 | 5341 | 3.29 | 2.000 | 79.99% | 13,111 |  |
+| orm-cache | 34,875 | 1.89 ms | 13.04 ms | 18.49 ms | 101 | 6350 | 0.08 | 1.767 | 79.99% | 13,112 |  |
+| orm-local | 213,748 | 1.08 µs | 2.73 ms | 9.03 ms | 24 | 1407 | 3.86 | 0.276 | 80.03% | 13,090 |  |
+| orm-local-checked | 42,742 | 1.90 ms | 6.27 ms | 10.80 ms | 59 | 3506 | 4.81 | 1.172 | 80.03% | 13,090 |  |
+| orm-hot | 62,556 | 1.47 ms | 5.01 ms | 7.50 ms | 48 | 2941 | -2.30 | 1.000 | 100.00% | 0 |  |
+| orm-cold | 16,460 | 6.54 ms | 13.05 ms | 20.40 ms | 201 | 12919 | 11.51 | 3.126 | 0.00% | 65,536 |  |
+| orm-local-hot | 5,180,626 | 1.92 µs | 3.96 µs | 5.12 µs | 5 | 161 | -11.43 | 0.000 | 100.00% | 0 |  |
+| orm-local-checked-hot | 59,351 | 1.32 ms | 3.65 ms | 5.74 ms | 36 | 2077 | 0.06 | 0.809 | 100.00% | 0 |  |
+| orm-local-cold | 50,722 | 1.63 ms | 6.26 ms | 11.90 ms | 85 | 5249 | 26.41 | 1.076 | 0.00% | 65,536 |  |
+| orm-mixed | 26,011 | 1.74 ms | 12.51 ms | 18.46 ms | 105 | 6606 | -10.75 | 1.860 | 79.91% | 13,419 | 210.27 ms |
+| orm-local-mixed | 70,436 | 1.08 µs | 3.13 ms | 10.33 ms | 26 | 1545 | 3.79 | 0.339 | 80.03% | 13,346 | 4.54 µs |
+| orm-local-peer-mixed | 32,436 | 1.65 ms | 6.31 ms | 13.11 ms | 63 | 3763 | 4.79 | 1.271 | 79.93% | 13,406 | 15.30 ms |
+| orm-local-sweep | 55,981 | 1.68 ms | 5.62 ms | 8.65 ms | 81 | 4724 | 28.09 | 1.005 | 0.00% | 1,000,000 |  |
 
 ## Budgets and limits
 
 At one million subjects in a single tenant the initial ORM path used six statements and 357 allocations per lookup. Profiling identified repeated graph loads and full-row reads. Reusing the compiled graph and projecting the revision and assigned roles reduced the original short run to 2.001 statements and 85 allocations per read.
 
-The test allows two statements per uncached single-tenant ORM lookup plus five startup statements. It requires at least 70% effective hits for the skewed cache workload, at least 99% for prewarmed keys and zero for unique cold keys. Cached single-tenant reads must average at most 2.3 statements. Reads across many tenants have a six-statement ceiling on average. The single-writer path allows at most one statement per membership miss plus five per tenant and requires zero SQL for prewarmed users. A point query must return only the selected user's row in this dataset.
+The test allows two statements per uncached single-tenant ORM lookup plus five startup statements. It requires at least 70% effective hits for the skewed cache workload, at least 99% for prewarmed keys and zero for unique cold keys. Cached single-tenant reads must average at most 2.3 statements. Reads across many tenants have a six-statement ceiling on average. A point query must return only the selected user's row in this dataset.
+
+For prewarmed users the default must issue primary revision queries, with at most one statement per lookup and no assignment reads. The [concurrency tests](../rbac/revisions_test.go) check that a request arriving after a revocation cannot reuse a query that started before the change. The single-writer path allows at most one statement per membership miss plus five per tenant and requires zero SQL for prewarmed users.
 
 A separate SQLite benchmark over 1,000 members measured the following medians across three runs. Each iteration loads the same user's grants and checks one permission.
 
 | Path | Time per lookup | Allocations |
 | --- | ---: | ---: |
-| SQL | 36.45 µs | 160 |
-| SQL with a warm memory directory | 4.83 µs | 25 |
-| ORM | 14.07 µs | 73 |
-| ORM with a warm memory directory | 5.68 µs | 40 |
-| PerUser with the default revision check | 5.58 µs | 34 |
-| PerUser with SingleWriter | 491.6 ns | 5 |
-| PerScope with SingleWriter | 80.72 ns | 0 |
-| OnStartup with SingleWriter | 79.65 ns | 0 |
-| In-memory editor | 61.75 ns | 0 |
-| Pinned view | 16.6 ns | 0 |
+| SQL | 36.39 µs | 160 |
+| SQL with a warm memory directory | 4.58 µs | 25 |
+| ORM | 13.92 µs | 73 |
+| ORM with a warm memory directory | 5.59 µs | 40 |
+| PerUser with the default revision check | 5.63 µs | 35 |
+| PerUser with SingleWriter | 485.7 ns | 5 |
+| PerScope with SingleWriter | 80.32 ns | 0 |
+| OnStartup with SingleWriter | 79.52 ns | 0 |
+| In-memory editor | 62.15 ns | 0 |
+| Pinned view | 17.26 ns | 0 |
 
-A static single-role check over eight keys took 12.85 ns with zero allocations. A pinned view represents one revision. The in-memory editor keeps serialized history and grows with edits. Use persistent storage for large directories.
+A static single-role check over eight keys took 12.86 ns with zero allocations. A pinned view represents one revision. The in-memory editor keeps serialized history and grows with edits. Use persistent storage for large directories.
 
 A committed ORM pool retains up to 256 compiled scope graphs. Each `NewCached` handle retains up to 4,096 scope graphs. Their sizes depend on role definitions. A concurrent edit can commit after a revision check. Recheck at the write boundary and coordinate the edit transaction when stronger serialization is required. Full history views and batch administration can load a whole scope. Keep request paths on targeted lookups and scoped membership edits.

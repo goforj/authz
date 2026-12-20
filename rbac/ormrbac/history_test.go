@@ -1,9 +1,11 @@
 package ormrbac
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/rbac"
@@ -170,5 +172,39 @@ func TestUnknownRelationship(t *testing.T) {
 	}
 	if err := insertFacts(t.Context(), db, "north", 2, map[driver.Fact]int{unknown: 0}); err != rbac.ErrInvalid {
 		t.Fatal(err)
+	}
+}
+
+// TestCanceledDuringLastRead simulates a request ending before the last ORM result reaches its caller.
+func TestCanceledDuringLastRead(t *testing.T) {
+	db, roles := roleDatabase(t)
+	cfg := orm.Config{Dialect: orm.SQLite}
+	if _, err := roles.Apply(t.Context(), "north", "owner", 0, rbac.Create("reader", "read"), rbac.Assign("a", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"pool", "borrowed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cfg.Hooks.Observe = func(e orm.Event, _ time.Duration, err error) {
+				if e.Table == "authz_subject_roles" && err == nil {
+					cancel()
+				}
+			}
+			store, err := Open(db, cfg, "authz_")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "borrowed" {
+				store = New(orm.Open(db, cfg))
+			}
+			g, err := store.Grants(ctx, "north", "a")
+			if ctx.Err() == nil {
+				t.Fatal("observer did not run")
+			}
+			if !errors.Is(err, context.Canceled) || g.Allows("read") {
+				t.Fatalf("canceled during final read: allowed=%v error=%v", g.Allows("read"), err)
+			}
+		})
 	}
 }

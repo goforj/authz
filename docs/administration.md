@@ -66,7 +66,7 @@ Run `store.Migrate(ctx)` with a deployment account before serving traffic. The r
 | `authz_role_inheritance` | Child and parent roles |
 | `authz_subject_roles` | Direct member assignments |
 
-One SQL transaction claims the next revision, appends audit metadata and changes the affected rows. The SQL driver must report affected row counts. Each insert or update must affect exactly one row. If a trigger skips a write, the store rolls back the entire edit. A row is active at revision R when `revision <= R` and `end_revision` is null or greater than R. Removing a grant closes its interval. Granting it again starts another interval. Relationship rows also preserve declaration order.
+One SQL transaction claims the next revision, appends audit metadata and changes the affected rows. The driver must report affected row counts. Each update must close one active row. The ORM adapter groups inserts by table and verifies the number of rows in each batch. If a trigger skips a write, the store rolls back the entire edit. A row is active at revision R when `revision <= R` and `end_revision` is null or greater than R. Removing a grant closes its interval. Granting it again starts another interval. Relationship rows also preserve declaration order.
 
 Use `At(ctx, scope, revision)` to inspect history and compare adjacent views. Order edits by revision because writer clocks can differ. Restrict access to history and use current data for live authorization. Database administrators can modify records.
 
@@ -100,7 +100,7 @@ For shared authorization across processes, connect each process to the same SQL 
 
 Both cached lookup methods read the latest revision from the authoritative store and look up the member at that revision in an `authzcache.Directory`. Only an exact `authzcache.ErrMiss` loads that revision and caches its grants. Wrapped and joined errors stop the lookup.
 
-Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If cancellation occurs while a driver publishes a cache entry, the entry can remain valid for other requests. The canceled caller receives no grants. If the shared fill fails, waiters receive the error. Other processes can fill the same immutable revision independently.
+Concurrent misses on one store and directory share a fill per scope, subject and revision. A waiting caller can cancel independently. If cancellation occurs while a driver publishes a cache entry, the entry can remain valid for other requests. The canceled caller receives no grants. If the shared fill fails, waiters receive the error. If the loader panics, its caller sees the panic and waiters receive an error. Both cached and uncached lookups discard results when they observe cancellation. Other processes can fill the same immutable revision independently.
 
 Use a trusted cache and a separate namespace for each deployment and database. Rotate the namespace after restoring a backup. Never reuse a revision for different state in the same namespace.
 

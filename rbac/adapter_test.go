@@ -164,3 +164,54 @@ func TestGraphWaiterCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestCanceledDriverRead rejects data from a driver that completes after the caller stops waiting.
+func TestCanceledDriverRead(t *testing.T) {
+	d := new(testDriver)
+	store := NewStore(d)
+	if _, err := store.Apply(t.Context(), "north", "owner", 0, Create("reader", "read"), Assign("a", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if view, err := store.Read(ctx, "north"); err != context.Canceled || view.Allows("a", "read") {
+		t.Fatalf("read after cancellation returned access: %v", err)
+	}
+}
+
+// TestInterruptedFlight ensures a failed leader cannot publish a successful zero value to other callers.
+func TestInterruptedFlight(t *testing.T) {
+	var loads flights[string, *graph]
+	started, release := make(chan struct{}), make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = loads.load(t.Context(), "scope", func() (*graph, error) {
+			close(started)
+			<-release
+			panic("driver stopped")
+		})
+	}()
+	<-started
+	waiter := &waiting{Context: t.Context(), joined: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() {
+		_, err := loads.load(waiter, "scope", func() (*graph, error) {
+			t.Error("duplicated a running load")
+			return nil, nil
+		})
+		result <- err
+	}()
+	<-waiter.joined
+	close(release)
+	if recovered := <-panicked; recovered != "driver stopped" {
+		t.Fatal("lost the original panic", recovered)
+	}
+	if err := <-result; err == nil {
+		t.Fatal("waiter received a nil graph without an error")
+	}
+	next := new(graph)
+	if got, err := loads.load(t.Context(), "scope", func() (*graph, error) { return next, nil }); err != nil || got != next {
+		t.Fatal("interrupted flight blocked a retry", err)
+	}
+}

@@ -49,12 +49,7 @@ func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Director
 		return authz.Grants{}, ErrInvalid
 	}
 	grants, err := s.cachedGrants(ctx, directory, scope, subject)
-	// A cache driver can finish after cancellation, and a waiting caller can
-	// observe both the shared result and its cancellation at the same time.
-	if err == nil && ctx.Err() != nil {
-		return authz.Grants{}, ctx.Err()
-	}
-	return grants, err
+	return checkedGrants(ctx, grants, err)
 }
 
 // cachedGrants shares a fill without letting one waiter's context control the other callers.
@@ -117,7 +112,20 @@ func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants
 	if !valid(scope) || !valid(subject) {
 		return authz.Grants{}, ErrInvalid
 	}
-	return s.resolve(ctx, scope, subject, 0)
+	grants, err := s.resolve(ctx, scope, subject, 0)
+	return checkedGrants(ctx, grants, err)
+}
+
+// checkedGrants discards a successful lookup when the last query or shared fill
+// completed after the caller canceled. Preserve a driver's own failure.
+func checkedGrants(ctx context.Context, grants authz.Grants, err error) (authz.Grants, error) {
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return authz.Grants{}, err
+	}
+	return grants, nil
 }
 
 // resolve reuses only a graph from the exact authoritative revision.

@@ -173,6 +173,9 @@ func (s *Store) read(ctx context.Context, scope string, revision uint64, members
 		return View{}, ErrInvalid
 	}
 	n, rec, err := s.backend.load(ctx, scope, revision, members)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return View{}, err
 	}

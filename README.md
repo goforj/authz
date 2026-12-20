@@ -401,7 +401,7 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 ## Role administration
 
-Use [authzadmin](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
+Use [rbac](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
 
 ### Scope · As · CreateRole · Assign
 
@@ -413,7 +413,7 @@ const (
 	publish authz.Permission = "article:publish"
 )
 ctx := context.Background()
-store := authzadmin.NewMemory()
+store := rbac.NewMemory()
 north := store.Scope("north")
 roles := north.As("provisioner")
 if err := roles.CreateRole(ctx, editor, publish); err != nil {
@@ -500,7 +500,9 @@ The [multi-tenant example](examples/saas/main.go) revokes Alice's access in one 
 
 ### NewSQL · Migrate · CachedGrants
 
-Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
+For GoForj ORM, use [ormrbac](rbac/ormrbac/README.md) with a database pool or an existing transaction. The original `authzadmin` import remains available. Both packages use the same records. See [lookup costs and limits](docs/scale.md) before choosing a cache.
+
+Pass an existing database pool to `rbac.NewSQL` with `rbac.SQLite`, `rbac.MySQL` or `rbac.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
 
 If you use v0.1.0, pass an existing directory to `store.CachedGrants(ctx, directory, scope, subject)` for each cached lookup. The following example uses `WithCache`, added after v0.1.0.
 

@@ -1,9 +1,10 @@
-package authzadmin
+package rbac
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"time"
 
 	"github.com/goforj/authz"
@@ -15,7 +16,10 @@ import (
 // Configure once at startup with a unique namespace per database and table prefix.
 // The caller owns the cache. Rotate the namespace after restoring a backup.
 func (s *Store) WithCache(cache authzcache.Store, namespace string, ttl time.Duration) (*Store, error) {
-	directory, err := authzcache.New(cache, namespace, ttl)
+	if d, ok := s.backend.(adapter); ok && !d.Cacheable() {
+		return nil, ErrInvalid
+	}
+	directory, err := authzcache.New(grantSlots{cache, sha256.Sum256([]byte(namespace))}, namespace, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +45,9 @@ func (s *Store) cacheScope(scope string) string {
 // Only an exact authzcache.ErrMiss triggers a fill. Wrapped or joined failures
 // propagate without falling back to an older revision.
 func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
+	if d, ok := s.backend.(adapter); ok && !d.Cacheable() {
+		return authz.Grants{}, ErrInvalid
+	}
 	grants, err := s.cachedGrants(ctx, directory, scope, subject)
 	// A cache driver can finish after cancellation, and a waiting caller can
 	// observe both the shared result and its cancellation at the same time.
@@ -101,11 +108,10 @@ func (s *Store) fill(ctx context.Context, key fillKey) (authz.Grants, error) {
 	if err != authzcache.ErrMiss {
 		return grants, err
 	}
-	view, err := s.read(ctx, scope, rev, membership{subject: subject})
+	grants, err = s.resolve(ctx, scope, subject, rev)
 	if err != nil {
 		return authz.Grants{}, err
 	}
-	grants = view.Grants(subject)
 	if err := directory.PutGrants(ctx, cacheScope, subject, rev, grants); err != nil {
 		return authz.Grants{}, err
 	}
@@ -126,12 +132,66 @@ func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants
 	if s.directory != nil {
 		return s.CachedGrants(ctx, s.directory, scope, subject)
 	}
-	if !valid(subject) {
+	if !valid(scope) || !valid(subject) {
 		return authz.Grants{}, ErrInvalid
 	}
-	v, err := s.read(ctx, scope, 0, membership{subject: subject})
+	return s.resolve(ctx, scope, subject, 0)
+}
+
+// resolve reuses only a graph from the exact authoritative revision.
+func (s *Store) resolve(ctx context.Context, scope, subject string, rev uint64) (authz.Grants, error) {
+	// The memory history is immutable. Reuse its validated view only while
+	// the log still points to that committed revision.
+	if m, ok := s.backend.(*memory); ok {
+		m.mu.RLock()
+		latest, exists := m.latest[scope]
+		log := m.log[scope]
+		m.mu.RUnlock()
+		if exists && latest.revision == uint64(len(log)) && len(log[latest.revision-1]) != 0 && (rev == 0 || rev == latest.revision) {
+			if err := ctx.Err(); err != nil {
+				return authz.Grants{}, err
+			}
+			return latest.Grants(subject), nil
+		}
+	}
+	if s.graphs != nil {
+		return s.graphs.grants(ctx, s, scope, subject, rev)
+	}
+	v, err := s.read(ctx, scope, rev, membership{subject: subject})
 	if err != nil {
 		return authz.Grants{}, err
 	}
 	return v.Grants(subject), nil
+}
+
+// grantSlots caps the shared grant cache at 65536 entries per namespace.
+// The full revisioned key travels with each payload. Even a delayed writer
+// displacing a newer value can only cause another miss.
+type grantSlots struct {
+	authzcache.Store
+	namespace [32]byte
+}
+
+// slot distributes all subjects and revisions across a fixed key space.
+func (s grantSlots) slot(key string) string {
+	digest := sha256.Sum256([]byte(key))
+	return "authz:slots:v1:" + hex.EncodeToString(s.namespace[:]) + ":" + hex.EncodeToString(digest[:2])
+}
+
+// Get distinguishes eviction from a trusted cache failure.
+func (s grantSlots) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	value, ok, err := s.Store.Get(ctx, s.slot(key))
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	payload, match := strings.CutPrefix(string(value), key+"\x00")
+	if !match {
+		return nil, false, nil
+	}
+	return []byte(payload), true, nil
+}
+
+// Set publishes the key and its payload in one cache operation.
+func (s grantSlots) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	return s.Store.Set(ctx, s.slot(key), append([]byte(key+"\x00"), value...), ttl)
 }

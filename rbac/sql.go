@@ -1,4 +1,4 @@
-package authzadmin
+package rbac
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/rbac/internal/driver"
 )
 
 // Dialect selects SQL placeholders and binary column types.
@@ -263,30 +264,26 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 	if err = execOne(ctx, tx, d.bind(q), scope, n, after.Actor, after.Time); err != nil {
 		return err
 	}
-	prev, next := facts(before), facts(after)
-	for f, pos := range prev {
-		if i, ok := next[f]; ok && i == pos {
-			delete(next, f)
-			continue
-		}
-		r := relations[f.kind]
+	prev, next := driver.Diff(driver.Record(before), driver.Record(after))
+	for f := range prev {
+		r := relations[f.Kind]
 		q = "UPDATE " + d.prefix + r.table + " SET end_revision=? WHERE scope_key=? AND " + r.owner + "=? AND end_revision IS NULL"
-		args := []any{n, scope, f.owner}
+		args := []any{n, scope, f.Owner}
 		if r.target != "" {
 			q += " AND " + r.target + "=?"
-			args = append(args, f.target)
+			args = append(args, f.Target)
 		}
 		if err = execOne(ctx, tx, d.bind(q), args...); err != nil {
 			return err
 		}
 	}
 	for f, pos := range next {
-		r := relations[f.kind]
-		cols, marks, args := r.owner, "?", []any{scope, n, f.owner}
+		r := relations[f.Kind]
+		cols, marks, args := r.owner, "?", []any{scope, n, f.Owner}
 		if r.target != "" {
 			cols += "," + r.target + ",position_index"
 			marks += ",?,?"
-			args = append(args, f.target, pos)
+			args = append(args, f.Target, pos)
 		}
 		q = fmt.Sprintf("INSERT INTO %s%s (scope_key,revision,%s) VALUES (?,?,%s)", d.prefix, r.table, cols, marks)
 		if err = execOne(ctx, tx, d.bind(q), args...); err != nil {
@@ -298,44 +295,10 @@ func (d *database) write(ctx context.Context, scope string, n uint64, before, af
 
 type relation struct{ table, owner, target string }
 
-const (
-	roleName = iota
-	permissionName
-	grant
-	parentRole
-	assignment
-)
-
 var relations = []relation{
-	roleName:       {"roles", "role_key", ""},
-	permissionName: {"permissions", "permission_key", ""},
-	grant:          {"role_permissions", "role_key", "permission_key"},
-	parentRole:     {"role_inheritance", "role_key", "parent_key"},
-	assignment:     {"subject_roles", "subject_key", "role_key"},
-}
-
-type fact struct {
-	kind          int
-	owner, target string
-}
-
-// facts retains declaration order because it breaks ties between equal-length grant paths.
-func facts(rec record) map[fact]int {
-	out := make(map[fact]int)
-	for name, def := range rec.Roles {
-		out[fact{roleName, string(name), ""}] = 0
-		for i, p := range def.Grants {
-			out[fact{permissionName, string(p), ""}] = 0
-			out[fact{grant, string(name), string(p)}] = i
-		}
-		for i, p := range def.Parents {
-			out[fact{parentRole, string(name), string(p)}] = i
-		}
-	}
-	for subject, roles := range rec.Members {
-		for i, r := range roles {
-			out[fact{assignment, subject, string(r)}] = i
-		}
-	}
-	return out
+	driver.RoleName:       {"roles", "role_key", ""},
+	driver.PermissionName: {"permissions", "permission_key", ""},
+	driver.Grant:          {"role_permissions", "role_key", "permission_key"},
+	driver.ParentRole:     {"role_inheritance", "role_key", "parent_key"},
+	driver.Assignment:     {"subject_roles", "subject_key", "role_key"},
 }

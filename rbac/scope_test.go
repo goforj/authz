@@ -1,4 +1,4 @@
-package authzadmin
+package rbac
 
 import (
 	"context"
@@ -176,4 +176,43 @@ func TestCanceledGrantRead(t *testing.T) {
 			t.Errorf("warm=%t: %v %v", warm, got, err)
 		}
 	}
+}
+
+// TestDelayedPublication holds the old grant until the next revision has already denied access.
+func TestDelayedPublication(t *testing.T) {
+	ctx := t.Context()
+	cache := &blockedCache{testCache: testCache{data: map[string][]byte{}}, started: make(chan struct{}), release: make(chan struct{})}
+	roles, err := NewMemory().WithCache(cache, "late", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roles.Apply(ctx, "north", "owner", 0, Create("editor", "edit"), Assign("alice", "editor")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := roles.Grants(ctx, "north", "alice")
+		done <- err
+	}()
+	select {
+	case <-cache.started:
+	case err := <-done:
+		t.Fatal("fill did not start", err)
+	}
+	if err := roles.Scope("north").As("owner").Remove(ctx, "alice", "editor"); err != nil {
+		close(cache.release)
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if g, err := roles.Grants(ctx, "north", "alice"); err != nil || g.Can("edit") {
+			t.Error("stale decision", err)
+		}
+	}
+	check()
+	close(cache.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	check()
 }

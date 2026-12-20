@@ -61,6 +61,8 @@ goforj.dev/cache/cachetest v0.7.0 h1:loaLgM8id8V6lhHU2MVZLaZ+FP6YKZWlcb3labPSHDM
 goforj.dev/cache/cachetest v0.7.0/go.mod h1:Z7SYfXYjGIRbObyJbLoAe8Ds3YZpDPyKMiXZgZmz0rk=
 goforj.dev/cache/driver/rediscache v0.7.0 h1:VgLnTb2T894tZWEvuQJ937OJgIkQUDS+vBpsIFm9gDQ=
 goforj.dev/cache/driver/rediscache v0.7.0/go.mod h1:iLQg24cFLLFXSuW3BV152sVT/DP1yaiJmyH3a4iQEjU=
+goforj.dev/orm v0.4.1 h1:anOnMzwSMxKKsNb7u7oPFGlAxlMIh2AJ7RG3+W16yb4=
+goforj.dev/orm v0.4.1/go.mod h1:Ire7+ajMZqfXZKgS9eCxwHH76m58l+jFRhQ81YYaBbg=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
 golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
 golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=

@@ -15,10 +15,12 @@ import (
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/rbac/ormrbac"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
 	"goforj.dev/cache/driver/rediscache"
+	"goforj.dev/orm"
 )
 
 // TestStores checks independent database pools and a real restart for each SQL dialect.
@@ -58,6 +60,21 @@ func TestStores(t *testing.T) {
 			writer, reader := open(), open()
 			contract(t, writer, reader, open)
 			t.Run("history", func(t *testing.T) { compareHistory(t, writer, reader) })
+			native := func() *authzadmin.Store {
+				pool, err := sql.Open(tc.driver, tc.dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { pool.Close() })
+				store, err := ormrbac.Open(pool, orm.Config{Dialect: orm.Dialect(tc.dialect)}, "authz_")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return store
+			}
+			t.Run("native", func(t *testing.T) { contract(t, native(), native(), native) })
+			t.Run("mixed", func(t *testing.T) { contract(t, writer, native(), open) })
+			t.Run("native-history", func(t *testing.T) { compareHistory(t, native(), reader) })
 		})
 	}
 }

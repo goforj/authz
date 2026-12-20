@@ -1,6 +1,10 @@
 # Managing roles by organization
 
-Use [authzadmin](../authzadmin) for scopes whose roles or assignments change at runtime. A scope groups one role graph and its members under a case-sensitive key. For fixed roles, build an `authz.Access` once at startup and keep membership in your application.
+Use [rbac](../rbac) for scopes whose roles or assignments change at runtime. A scope groups one role graph and its members under a case-sensitive key. For fixed roles, build an `authz.Access` once at startup and keep membership in your application.
+
+## Move from authzadmin
+
+Change imports from `github.com/goforj/authz/authzadmin` to `github.com/goforj/authz/rbac` when convenient. The old package aliases the same stores, views and changes. The SQL schema, revision numbers and history stay in place. Use the same dialect and prefix when switching to [ormrbac](../rbac/ormrbac). Follow the snapshot upgrade below only for installations still using the older snapshot format.
 
 ## Single edits and batches
 
@@ -44,13 +48,13 @@ A known role or permission with no matching members produces an empty result and
 
 Include both `view.Scope()` and `view.Revision()` when submitting an edit from a report. Compare both with a fresh, authorized view. Two organizations can have the same revision number.
 
-Subject lookups by role or permission scan the view's membership and sort the matches in memory. They perform no additional SQL queries. Use `Store.Grants` for a single member. Benchmark a loaded view with `go test -run '^$' -bench BenchmarkSubjectsWithPermission -benchmem ./authzadmin`. The benchmark selects one in ten subjects at three sizes up to 100,000 members.
+Subject lookups by role or permission scan the view's membership and sort the matches in memory. They perform no additional SQL queries. Use `Store.Grants` for a single member. Benchmark a loaded view with `go test -run '^$' -bench BenchmarkSubjectsWithPermission -benchmem ./rbac`. The benchmark selects one in ten subjects at three sizes up to 100,000 members.
 
 ## Storage and history
 
 `NewMemory()` retains all revisions for the lifetime of the store. For durable history, open a Go `database/sql` pool with your driver, then call `NewSQL(db, dialect)`. Choose `SQLite`, `MySQL` (InnoDB) or `Postgres`. The application owns the pool. The [SQLite program](../examples/integrations/persistence/main.go) uses a temporary in-memory database. Use a file for persistence across restarts.
 
-Run `store.Migrate(ctx)` with a deployment account before serving traffic. The runtime account needs SELECT and INSERT, plus UPDATE on the five relationship and catalog tables. Use `authzadmin.NewSQLWithPrefix(db, authzadmin.Postgres, "billing_")` for a separate set of tables. The prefix replaces `authz_` and must match `[a-z][a-z0-9_]{0,39}`. Use a separate cache namespace per database and prefix.
+Run `store.Migrate(ctx)` with a deployment account before serving traffic. The runtime account needs SELECT and INSERT, plus UPDATE on the five relationship and catalog tables. Use `rbac.NewSQLWithPrefix(db, rbac.Postgres, "billing_")` for a separate set of tables. The prefix replaces `authz_` and must match `[a-z][a-z0-9_]{0,39}`. Use a separate cache namespace per database and prefix.
 
 | Default table | Contents |
 | --- | --- |
@@ -87,6 +91,8 @@ For edits that share a transaction with other application tables, see the [appli
 ## Shared reads
 
 Call `cached, err := store.WithCache(cacheStore, namespace, ttl)` once during setup. Check the error, then use `cached.Grants(ctx, scope, subject)` in requests and workers. The returned store shares the original history and writes. Only its `Grants` method uses the configured cache. You still own the cache client. If you already have a directory, `store.CachedGrants(ctx, directory, scope, subject)` uses that directory for one lookup.
+
+`WithCache` uses up to 65,536 slots per namespace across all tenants and revisions. A different key in a slot causes a miss. A delayed writer can evict a newer entry, but the reader compares the full key before accepting it. Entries from earlier versions expire normally. An explicitly supplied `CachedGrants` directory keeps its existing revision keys and needs its own capacity or eviction policy.
 
 Each `NewMemory()` store starts its own history at revision zero. Its cached grants are private to that instance, even if the cache survives a restart. A new store ignores entries from older instances and earlier library versions. Those entries expire normally. A direct `Directory.PutGrants` call with the plain scope key cannot seed these private entries.
 

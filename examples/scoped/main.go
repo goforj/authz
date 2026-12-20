@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 )
 
 // main reports command failures to the shell.
@@ -25,7 +25,7 @@ func run() error {
 		publish authz.Permission = "article:publish"
 	)
 	ctx := context.Background()
-	store := authzadmin.NewMemory()
+	store := rbac.NewMemory()
 	north := store.Scope("north")
 	roles := north.As("provisioner")
 	if err := roles.CreateRole(ctx, editor, publish); err != nil {

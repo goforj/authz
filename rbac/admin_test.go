@@ -1,4 +1,4 @@
-package authzadmin
+package rbac
 
 import (
 	"context"
@@ -314,5 +314,35 @@ func TestWithCache(t *testing.T) {
 	}
 	if g, err := cached.Grants(ctx, "club", "alice"); err != nil || g.Can("read") {
 		t.Fatal("stale grant", err)
+	}
+}
+
+// TestGrantSlotCollision simulates an old fill displacing the current revision.
+func TestGrantSlotCollision(t *testing.T) {
+	ctx := t.Context()
+	data := map[string][]byte{}
+	slots := grantSlots{Store: testCache{data: data}}
+	data[slots.slot("new")] = []byte("old\x00[\"read\"]")
+	if _, ok, err := slots.Get(ctx, "new"); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := slots.Set(ctx, "new", []byte("[]"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok, err := slots.Get(ctx, "new"); !ok || err != nil || string(b) != "[]" {
+		t.Fatal(ok, err)
+	}
+}
+
+// TestMemoryGrantCancellation prevents the compiled view from bypassing cancellation.
+func TestMemoryGrantCancellation(t *testing.T) {
+	s := NewMemory()
+	if _, err := s.Apply(t.Context(), "north", "owner", 0, Create("reader", "read"), Assign("alice", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if g, err := s.Grants(ctx, "north", "alice"); err != context.Canceled || g.Can("read") {
+		t.Fatal(err)
 	}
 }

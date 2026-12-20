@@ -1,7 +1,7 @@
-// Package authzadmin manages revisioned role definitions and assignments for
+// Package rbac manages revisioned role definitions and assignments for
 // independently administered scopes. The application authenticates the
 // editor and authorizes each change against the revision passed to Apply.
-package authzadmin
+package rbac
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
 	"maps"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/rbac/internal/driver"
 )
 
 // ErrNotFound indicates that the requested historical revision does not exist.
@@ -36,6 +38,7 @@ const maxBytes = 4 << 20
 // A store is safe for concurrent use. It borrows any database supplied by the caller.
 type Store struct {
 	backend   backend
+	graphs    *graphs
 	fills     *sync.Map
 	directory *authzcache.Directory
 }
@@ -57,17 +60,38 @@ type backend interface {
 	append(context.Context, string, uint64, record, record) error
 }
 
-type role struct {
-	Grants  []authz.Permission
-	Parents []authz.Role
+type role = driver.Role
+type record driver.Record
+
+// NewStore binds a first-party persistence driver to the common RBAC rules.
+func NewStore(b driver.Backend) *Store {
+	s := newStore(adapter{b})
+	if b.Cacheable() {
+		s.graphs = &graphs{seed: maphash.MakeSeed(), source: b}
+	}
+	return s
 }
 
-type record struct {
-	Version int
-	Actor   string
-	Time    int64
-	Roles   map[authz.Role]role
-	Members map[string][]authz.Role
+type adapter struct{ driver.Backend }
+
+// migrate delegates schema preparation to the selected driver.
+func (a adapter) migrate(ctx context.Context) error { return a.Migrate(ctx) }
+
+// head returns the authoritative revision used to select cached grants.
+func (a adapter) head(ctx context.Context, scope string) (uint64, error) { return a.Head(ctx, scope) }
+
+// load keeps validation and role compilation in the common read path.
+func (a adapter) load(ctx context.Context, scope string, n uint64, m membership) (uint64, record, error) {
+	n, r, err := a.Load(ctx, scope, n, driver.Membership{All: m.all, Subject: m.subject})
+	if err == nil && n != 0 && !valid(r.Actor) {
+		return 0, record{}, ErrInvalid
+	}
+	return n, record(r), err
+}
+
+// append gives the driver both revisions so it can persist only changed rows.
+func (a adapter) append(ctx context.Context, scope string, n uint64, before, after record) error {
+	return a.Append(ctx, scope, n, driver.Record(before), driver.Record(after))
 }
 
 // View pins a complete revision, including the role graph and member assignments.
@@ -236,6 +260,13 @@ func (s *Store) publish(ctx context.Context, scope, actor string, old View, chan
 	if err := s.backend.append(ctx, scope, next.revision, old.data, rec); err != nil {
 		return View{}, err
 	}
+	if m, ok := s.backend.(*memory); ok {
+		m.mu.Lock()
+		if uint64(len(m.log[scope])) == next.revision {
+			m.latest[scope] = next
+		}
+		m.mu.Unlock()
+	}
 	return next, nil
 }
 
@@ -243,12 +274,13 @@ type memory struct {
 	instance string
 	mu       sync.RWMutex
 	log      map[string][][]byte
+	latest   map[string]View
 }
 
 // NewMemory starts an isolated store. Its history lasts until the store is discarded.
 // Each instance has its own cache identity because revision numbers restart at one.
 func NewMemory() *Store {
-	return newStore(&memory{instance: rand.Text(), log: make(map[string][][]byte)})
+	return newStore(&memory{instance: rand.Text(), log: make(map[string][][]byte), latest: make(map[string]View)})
 }
 
 // migrate preserves cancellation behavior for applications using interchangeable stores.

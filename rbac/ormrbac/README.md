@@ -22,20 +22,34 @@ Run migration during deployment. Generated Projects already own the seven tables
 
 Use `roles.Scope("north").As("provisioner")` only after checking the editor's authority. Use [revision-checked edits](../../docs/administration.md#authorize-an-edit) when the editor's permissions can change. Resolve a single user with `roles.Grants(ctx, scope, subject)`. A full `Read` loads all members.
 
+## Cache active members
+
+After migration, pass the result of `Open` to `rbac.NewCached`. The [runnable SQLite example](../../examples/integrations/loading/main.go) uses GoForj Cache. The default loads one user at a time and checks the primary revision on each request.
+
+```go
+return rbac.NewCached(ctx, roles, rbac.CacheConfig{
+	Store: cache.NewMemoryStore(ctx),
+})
+```
+
+Set `SingleWriter: true` for zero SQL on warm reads only when this handle owns every edit. The [loading guide](../../docs/administration.md#cache-active-members) covers full scopes on first use and startup.
+
 ## Share a transaction
 
 Assign the new account to an existing role in the transaction that provisions it. Return the assignment error to roll back both changes.
 
 ```go
-return db.Transaction(ctx, func(tx orm.DB) error {
-    subject, err := createAccount(ctx, tx)
-    if err != nil {
-        return err
-    }
-    return ormrbac.New(tx).Scope(workspace).As(operator).Assign(ctx, subject, "reader")
+return roles.Scope(workspace).ExternalWrite(func() error {
+	return db.Transaction(ctx, func(tx orm.DB) error {
+		subject, err := createAccount(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return ormrbac.New(tx).Scope(workspace).As(operator).Assign(ctx, subject, "reader")
+	})
 })
 ```
 
-The outer transaction owns commit and rollback. Borrowed sessions use Project migrations and reject shared caches. Configure a routed ORM session yourself before passing it to `New`. A policy or a before or after hook can make the visible rows depend on the caller. With any of those configured, `Open` runs each lookup through ORM and rejects `WithCache`. Logging and observation alone still allow caching. See [cache consistency and measured costs](../../docs/scale.md).
+The outer transaction owns commit and rollback. `ExternalWrite` coordinates a single-writer cache in the same process. With the default revision check you can call `db.Transaction` directly. Borrowed sessions use Project migrations and reject shared caches. Configure a routed ORM session yourself before passing it to `New`. A policy or a before or after hook can make the visible rows depend on the caller. With any of those configured, `Open` runs each lookup through ORM and rejects both `WithCache` and `rbac.NewCached`. Logging and observation alone still allow caching. See [cache consistency and measured costs](../../docs/scale.md).
 
 Run `sh rbac/ormrbac/generate.sh` from the repository root after changing the schema or model definitions. The generator uses SQLite and the pinned ormgen release. Run it again with `-check` to verify the generated queries.

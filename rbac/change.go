@@ -8,12 +8,15 @@ import (
 )
 
 // Change is a reusable edit for Store.Apply. The zero value is invalid.
-type Change struct{ apply func(record) error }
+type Change struct {
+	members membership
+	apply   func(record) error
+}
 
 // Create registers a new role with optional direct grants.
 func Create(name authz.Role, keys ...authz.Permission) Change {
 	owned := slices.Clone(keys)
-	return Change{func(rec record) error {
+	return Change{apply: func(rec record) error {
 		if _, exists := rec.Roles[name]; exists {
 			return errors.New("authzadmin: role already exists")
 		}
@@ -24,7 +27,7 @@ func Create(name authz.Role, keys ...authz.Permission) Change {
 
 // Delete removes an unreferenced role. Detach parents and remove assignments first.
 func Delete(name authz.Role) Change {
-	return Change{func(rec record) error {
+	return Change{members: membership{all: true}, apply: func(rec record) error {
 		if _, exists := rec.Roles[name]; !exists {
 			return authz.ErrUnknownRole
 		}
@@ -52,7 +55,7 @@ func Revoke(name authz.Role, keys ...authz.Permission) Change { return permissio
 // permissions rejects malformed removals as well as invalid additions.
 func permissions(name authz.Role, keys []authz.Permission, add bool) Change {
 	owned := slices.Clone(keys)
-	return Change{func(rec record) error {
+	return Change{apply: func(rec record) error {
 		r, ok := rec.Roles[name]
 		if !ok {
 			return authz.ErrUnknownRole
@@ -92,7 +95,7 @@ func Remove(subject string, roles ...authz.Role) Change {
 // links requires referenced roles to exist at this step of the batch.
 func links(child authz.Role, subject string, roles []authz.Role, add, inherit bool) Change {
 	owned := slices.Clone(roles)
-	return Change{func(rec record) error {
+	return Change{members: membership{subject: subject}, apply: func(rec record) error {
 		if len(owned) == 0 {
 			return ErrInvalid
 		}

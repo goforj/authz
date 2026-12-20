@@ -16,6 +16,9 @@ import (
 // Configure once at startup with a unique namespace per database and table prefix.
 // The caller owns the cache. Rotate the namespace after restoring a backup.
 func (s *Store) WithCache(cache authzcache.Store, namespace string, ttl time.Duration) (*Store, error) {
+	if s.local != nil {
+		return nil, ErrInvalid
+	}
 	if d, ok := s.backend.(adapter); ok && !d.Cacheable() {
 		return nil, ErrInvalid
 	}
@@ -102,10 +105,15 @@ func (m *memory) head(ctx context.Context, scope string) (uint64, error) {
 	return uint64(len(m.log[scope])), ctx.Err()
 }
 
-// Grants resolves one subject without fetching other members from SQL.
+// Grants resolves one subject. NewCached selects the loading and freshness rules.
+// Without bulk loading, SQL and ORM read only the requested assignments.
 // WithCache enables revision checks and cache fills as described by CachedGrants.
 // Cache failures return an error and no grants.
 func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants, error) {
+	if s.local != nil {
+		member, err := s.lookup(ctx, scope, subject)
+		return member.Grants, err
+	}
 	if s.directory != nil {
 		return s.CachedGrants(ctx, s.directory, scope, subject)
 	}

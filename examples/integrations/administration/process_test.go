@@ -11,6 +11,7 @@ import (
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
 	"github.com/redis/go-redis/v9"
+	"goforj.dev/cache"
 	"goforj.dev/cache/driver/rediscache"
 	"goforj.dev/orm"
 )
@@ -52,6 +53,20 @@ func TestProcessRevocation(t *testing.T) {
 		}
 		return cached, client
 	}
+	local, err := rbac.NewCached(ctx, roles, rbac.CacheConfig{Store: cache.NewMemoryStore(ctx)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := local.Grants(ctx, scope, "alice"); err != nil || !g.Can("edit") {
+		t.Fatal("local warmup", err)
+	}
+	coordinated, err := rbac.NewCached(ctx, roles, rbac.CacheConfig{Store: cache.NewMemoryStore(ctx), SingleWriter: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := coordinated.Grants(ctx, scope, "alice"); err != nil || !g.Can("edit") {
+		t.Fatal("coordinated warmup", err)
+	}
 	reader, client := connect()
 	for range 2 {
 		if g, err := reader.Grants(ctx, scope, "alice"); err != nil || !g.Can("edit") {
@@ -60,11 +75,25 @@ func TestProcessRevocation(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessRevocation$")
 	cmd.Env = append(os.Environ(), "AUTHZ_PROCESS_SCOPE="+scope)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
+	if err := coordinated.Scope(scope).ExternalWrite(func() error {
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("writer: %w, %s", err, out)
+		}
+		if g, err := coordinated.Grants(ctx, scope, "alice"); err != nil || g.Can("edit") {
+			t.Fatal("denial during coordination", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := coordinated.Grants(ctx, scope, "alice"); err != nil || g.Can("edit") {
+		t.Fatal("coordinated revocation", err)
 	}
 	if g, err := reader.Grants(ctx, scope, "alice"); err != nil || g.Can("edit") {
 		t.Fatal("revocation", err)
+	}
+	if g, err := local.Grants(ctx, scope, "alice"); err != nil || g.Can("edit") {
+		t.Fatal("local missed peer commit", err)
 	}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)

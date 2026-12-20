@@ -57,6 +57,7 @@ jobs:
       AUTHZ_MYSQL_DSN: root@tcp(127.0.0.1:3306)/authz
       AUTHZ_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres dbname=authz sslmode=disable
       AUTHZ_EXAMPLE_REDIS: 127.0.0.1:6379
+      AUTHZ_SCALE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

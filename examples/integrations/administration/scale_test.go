@@ -25,10 +25,12 @@ import (
 )
 
 type readerKey struct{}
+type membershipKey struct{}
 
 type queryMeter struct {
 	atomic.Int64
 	memberships atomic.Int64
+	rows        atomic.Int64
 }
 
 // TraceQueryStart counts actual PostgreSQL calls from both adapters.
@@ -36,22 +38,42 @@ func (m *queryMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 	m.Add(1)
 	if ctx.Value(readerKey{}) != nil && strings.Contains(data.SQL, "authz_subject_roles") {
 		m.memberships.Add(1)
+		return context.WithValue(ctx, membershipKey{}, true)
 	}
 	return ctx
 }
 
-// TraceQueryEnd completes the pgx query tracer contract.
-func (*queryMeter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+// TraceQueryEnd counts returned assignments so one full scan cannot pass a point-read budget.
+func (m *queryMeter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(membershipKey{}) != nil {
+		m.rows.Add(data.CommandTag.RowsAffected())
+	}
+}
 
 type cacheMeter struct {
 	authzcache.Store
-	puts atomic.Int64
+	puts, evictions atomic.Int64
 }
 
 // Set counts the number of published grant entries.
 func (c *cacheMeter) Set(ctx context.Context, k string, v []byte, ttl time.Duration) error {
 	c.puts.Add(1)
 	return c.Store.Set(ctx, k, v, ttl)
+}
+
+// Delete verifies eviction against the actual GoForj store during the full-population sweep.
+func (c *cacheMeter) Delete(ctx context.Context, key string) error {
+	if _, present, err := c.Store.Get(ctx, key); err != nil || !present {
+		return fmt.Errorf("evicting an absent assignment: %v", err)
+	}
+	if err := c.Store.Delete(ctx, key); err != nil {
+		return err
+	}
+	if _, present, err := c.Store.Get(ctx, key); err != nil || present {
+		return fmt.Errorf("assignment survived eviction: %v", err)
+	}
+	c.evictions.Add(1)
+	return nil
 }
 
 // TestScale runs only against a disposable PostgreSQL schema requested by the operator.
@@ -109,17 +131,31 @@ func TestScale(t *testing.T) {
 				{name: "orm", roles: native},
 				{name: "sql-cache", roles: raw, cached: true},
 				{name: "orm-cache", roles: native, cached: true},
+				{name: "orm-local", roles: native, local: true},
+				{name: "orm-local-checked", roles: native, local: true, checked: true},
 			}
 			if size.users == 1000000 {
 				cases = append(cases, workload{name: "orm-hot", roles: native, cached: true, hot: true},
-					workload{name: "orm-cold", roles: native, cached: true, cold: true})
+					workload{name: "orm-cold", roles: native, cached: true, cold: true},
+					workload{name: "orm-local-hot", roles: native, local: true, hot: true},
+					workload{name: "orm-local-cold", roles: native, local: true, cold: true})
 			}
-			cases = append(cases, workload{name: "orm-mixed", roles: native, cached: true, mixed: true})
+			cases = append(cases, workload{name: "orm-mixed", roles: native, cached: true, mixed: true},
+				workload{name: "orm-local-mixed", roles: native, local: true, mixed: true},
+				workload{name: "orm-local-peer-mixed", roles: native, local: true, checked: true, mixed: true})
+			if mode == "long" && size.users == 1000000 {
+				cases = append(cases, workload{name: "orm-local-sweep", roles: native, local: true, cold: true, sweep: true})
+			}
+			for _, mode := range []rbac.LoadMode{rbac.PerUser, rbac.PerScope, rbac.OnStartup} {
+				t.Run([]string{"per-user", "per-scope", "on-startup"}[mode], func(t *testing.T) {
+					measureResidency(t, native, meter, size.users, size.tenants, mode)
+				})
+			}
 			var edits int
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					if tc.mixed {
-						edits = load.edits
+						edits += load.edits
 					}
 					measureScale(t, meter, tc, size.users, size.tenants, load)
 				})
@@ -165,18 +201,26 @@ type workload struct {
 	name                     string
 	roles                    *rbac.Store
 	cached, mixed, hot, cold bool
+	local, checked, sweep    bool
 }
 
 // measureScale separates a skewed directory from repeated hot keys and entirely new keys.
 func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants int, load scaleLoad) {
 	concurrency, operations := load.concurrency, load.operations
-	roles, cached, mixed := tc.roles, tc.cached, tc.mixed
+	if tc.sweep {
+		operations = users
+	}
+	roles, cached, mixed := tc.roles, tc.cached || tc.local, tc.mixed
 	ctx := t.Context()
 	reader := context.WithValue(ctx, readerKey{}, true)
 	cm := &cacheMeter{Store: cache.NewMemoryStore(ctx)}
 	if cached {
 		var err error
-		roles, err = roles.WithCache(cm, "scale", time.Minute)
+		if tc.local {
+			roles, err = rbac.NewCached(ctx, roles, rbac.CacheConfig{Store: cm, SingleWriter: !tc.checked})
+		} else {
+			roles, err = roles.WithCache(cm, "scale", time.Minute)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,13 +251,18 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	runtime.ReadMemStats(&before)
 	meter.Store(0)
 	meter.memberships.Store(0)
+	meter.rows.Store(0)
 	var workers sync.WaitGroup
 	var completed, writes atomic.Int64
 	var longest time.Duration
 	start := time.Now()
 	if mixed {
 		workers.Go(func() {
-			edit := roles.Scope("0").As("benchmark")
+			writer := roles
+			if tc.checked {
+				writer = tc.roles
+			}
+			edit := writer.Scope("0").As("benchmark")
 			for range load.edits {
 				if err := edit.Assign(ctx, "temporary", "reader"); err != nil {
 					t.Error(err)
@@ -272,6 +321,13 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	if membershipReads > reads || (!cached && effectiveHits != 0) || (cached && !mixed && cm.puts.Load() != membershipReads) {
 		t.Fatalf("inconsistent database or cache counters: %d reads, %d membership queries, %d fills", reads, membershipReads, cm.puts.Load())
 	}
+	if tc.sweep {
+		retainedKeys := cm.puts.Load() - cm.evictions.Load()
+		if retainedKeys != 65536 || cm.puts.Load() != reads {
+			t.Fatalf("unexpected cache population after %d requests: %d", reads, retainedKeys)
+		}
+		t.Logf("distinct_users=%d evictions=%d retained_keys=%d", reads, cm.evictions.Load(), retainedKeys)
+	}
 	slices.Sort(times)
 	t.Logf("requests=%d workers=%d ops/s=%.0f p50=%s p95=%s p99=%s allocs/op=%d bytes/op=%d heap_delta=%d retained_delta=%d queries/op=%.3f effective_hits=%d hit_rate=%.2f%% fills=%d max_post_revoke_check=%s",
 		reads, concurrency, float64(reads)/elapsed.Seconds(),
@@ -280,6 +336,12 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(retained.HeapAlloc)-int64(before.HeapAlloc),
 		float64(meter.Load())/float64(reads), effectiveHits, 100*float64(effectiveHits)/float64(reads), cm.puts.Load(), longest)
 	switch {
+	case !mixed && meter.rows.Load() != membershipReads:
+		t.Fatalf("%d targeted queries returned %d membership rows", membershipReads, meter.rows.Load())
+	case tc.local && tc.hot && meter.Load() != 0:
+		t.Fatalf("warm local lookup issued %d SQL statements", meter.Load())
+	case tc.local && !tc.checked && !mixed && meter.Load() > membershipReads+int64(5*tenants):
+		t.Fatal("reloaded a role graph or queried a revision on a warm request")
 	case tc.cold && effectiveHits != 0:
 		t.Fatal("unique cold subjects unexpectedly avoided membership queries")
 	case tc.hot && effectiveHits < reads*99/100:
@@ -293,4 +355,76 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	case !mixed && meter.Load() > 6*reads:
 		t.Fatal("exceeded six statements per cold lookup")
 	}
+}
+
+// measureResidency isolates first-use work from retained memory and repeated authorizations.
+func measureResidency(t *testing.T, source *rbac.Store, meter *queryMeter, users, tenants int, mode rbac.LoadMode) {
+	ctx := context.WithValue(t.Context(), readerKey{}, true)
+	cfg := rbac.CacheConfig{Load: mode, SingleWriter: true}
+	cm := &cacheMeter{Store: cache.NewMemoryStore(ctx)}
+	if mode == rbac.PerUser {
+		cfg.Store = cm
+	}
+	if mode == rbac.OnStartup {
+		cfg.Scopes = []string{"0"}
+	}
+	var before, after runtime.MemStats
+	// A second collection drops idle buffers and finalized caches from earlier cases.
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	meter.Store(0)
+	meter.memberships.Store(0)
+	meter.rows.Store(0)
+	start := time.Now()
+	s, err := rbac.NewCached(ctx, source, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup := time.Since(start)
+	initial := meter.Load()
+	if (mode == rbac.OnStartup) != (initial != 0) {
+		t.Fatalf("unexpected startup SQL: %d", initial)
+	}
+	const active = 64
+	read := func() {
+		for i := range active {
+			m, err := s.Lookup(ctx, "0", strconv.Itoa(i*tenants))
+			if err != nil || len(m.Roles) != 1 || !m.Grants.Can("read") || m.Grants.Can("write") {
+				t.Fatal("unexpected membership", err)
+			}
+		}
+	}
+	start = time.Now()
+	read()
+	first := time.Since(start)
+	fills := meter.memberships.Load()
+	want := int64(1)
+	if mode == rbac.PerUser {
+		want = active
+	}
+	wantRows := int64(users / tenants)
+	if mode == rbac.PerUser {
+		wantRows = active
+	}
+	if fills != want || meter.rows.Load() != wantRows {
+		t.Fatalf("got %d membership queries for %d rows, want %d for %d", fills, meter.rows.Load(), want, wantRows)
+	}
+	if mode == rbac.OnStartup && meter.Load() != initial {
+		t.Fatal("queried a preloaded scope")
+	}
+	total := meter.Load()
+	for range 10 {
+		read()
+	}
+	if meter.Load() != total {
+		t.Fatalf("warm requests performed %d database operations", meter.Load()-total)
+	}
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(cm)
+	t.Logf("stored=%d scope_members=%d active=%d startup=%s startup_queries=%d first_pass=%s first_pass_queries=%d membership_reads=%d membership_rows=%d cache_fills=%d warm_queries=0 retained_delta=%d",
+		users, users/tenants, active, startup, initial, first, total-initial, fills, meter.rows.Load(), cm.puts.Load(), int64(after.HeapAlloc)-int64(before.HeapAlloc))
 }

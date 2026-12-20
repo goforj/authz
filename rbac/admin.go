@@ -37,6 +37,7 @@ const maxBytes = 4 << 20
 // Store publishes each scope's changes and audit metadata atomically.
 // A store is safe for concurrent use. It borrows any database supplied by the caller.
 type Store struct {
+	local     *localCache
 	backend   backend
 	graphs    *graphs
 	fills     *flights[fillKey, authz.Grants]
@@ -125,7 +126,12 @@ func (v View) Catalog() authz.Catalog {
 
 // Direct returns a role's own permissions and parents without flattening inheritance.
 func (v View) Direct(r authz.Role) ([]authz.Permission, []authz.Role, bool) {
-	def, ok := v.data.Roles[r]
+	return direct(v.data.Roles, r)
+}
+
+// direct detaches role data so callers cannot change current grants through an editor.
+func direct(definitions map[authz.Role]role, r authz.Role) ([]authz.Permission, []authz.Role, bool) {
+	def, ok := definitions[r]
 	return slices.Clone(def.Grants), slices.Clone(def.Parents), ok
 }
 
@@ -262,7 +268,11 @@ func (s *Store) publish(ctx context.Context, scope, actor string, old View, chan
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.backend.append(ctx, scope, next.revision, old.data, rec); err != nil {
+	err = s.backend.append(ctx, scope, next.revision, old.data, rec)
+	if s.local != nil {
+		s.local.publish(ctx, scope, next, changes, err == nil)
+	}
+	if err != nil {
 		return View{}, err
 	}
 	if m, ok := s.backend.(*memory); ok {

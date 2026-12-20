@@ -1,0 +1,2 @@
+Can Alice read? true
+Can Alice still read? false

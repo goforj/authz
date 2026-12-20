@@ -10,6 +10,7 @@ import (
 
 	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
 	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
@@ -69,6 +70,31 @@ func BenchmarkGrants(b *testing.B) {
 				}
 			})
 		}
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  rbac.CacheConfig
+	}{
+		{"per-user", rbac.CacheConfig{Store: cache.NewMemoryStore(b.Context()), SingleWriter: true}},
+		{"per-user-checked", rbac.CacheConfig{Store: cache.NewMemoryStore(b.Context())}},
+		{"per-scope", rbac.CacheConfig{Load: rbac.PerScope, SingleWriter: true}},
+		{"on-startup", rbac.CacheConfig{Load: rbac.OnStartup, Scopes: []string{"bench"}, SingleWriter: true}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			roles, err := rbac.NewCached(ctx, native, tc.cfg)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := roles.Grants(ctx, "bench", "42"); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				g, err := roles.Grants(ctx, "bench", "42")
+				if err != nil || !g.Can("read") {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 	b.Run("pinned", func(b *testing.B) {
 		for b.Loop() {

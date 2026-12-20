@@ -22,7 +22,8 @@ func New(db orm.DB) *rbac.Store { return rbac.NewStore(&backend{db: db.Primary()
 // Open borrows a pool with the caller's ORM configuration. The prefix replaces
 // authz_ on the seven logical tables. A separate cache namespace is required
 // per database and prefix. A Policy or a Before or After hook may vary by
-// request, so these configurations skip compiled graphs and reject WithCache.
+// request, so these configurations skip compiled graphs and reject WithCache
+// and rbac.NewCached.
 func Open(pool *sql.DB, config orm.Config, prefix string) (*rbac.Store, error) {
 	schema, err := rbac.NewSQLWithPrefix(pool, rbac.Dialect(config.Dialect), prefix)
 	if err != nil {

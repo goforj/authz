@@ -37,6 +37,7 @@ The following snippets return errors to the caller. See the [runnable examples](
 | Check ownership or tenant boundaries on a record | [Typed policies](#bind--can--require--refused) |
 | Protect an HTTP handler after authentication | [HTTP middleware](#authzhttprequire) |
 | Let organizations edit roles and membership | [Role administration](#role-administration) |
+| Cache active members or preload a small organization | [NewCached and Lookup](#newcached--lookup) |
 | Persist changes or share reads across processes | [SQL and cached grants](#newsql--migrate--cachedgrants) |
 
 ## API index
@@ -48,6 +49,7 @@ The following snippets return errors to the caller. See the [runnable examples](
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Diagnostics | [Explain](#explain) |
 | Administration | [Scope, As, CreateRole, Assign](#scope--as--createrole--assign) · [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, WithCache, Grants](#newsql--migrate--cachedgrants) |
+| Cached memberships | [NewCached, Lookup](#newcached--lookup) |
 | Access reports | [RoleNames, Permissions, SubjectsWithRole, SubjectsWithPermission](#rolenames--permissions--subjectswithrole--subjectswithpermission) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
@@ -172,11 +174,27 @@ For GoForj ORM, use [ormrbac](rbac/ormrbac/README.md) with a database pool or an
 
 Pass an existing database pool to `rbac.NewSQL` with `rbac.SQLite`, `rbac.MySQL` or `rbac.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
 
-If you use v0.1.0, pass an existing directory to `store.CachedGrants(ctx, directory, scope, subject)` for each cached lookup. The following example uses `WithCache`, added after v0.1.0.
+### NewCached · Lookup
 
-#### WithCache · Grants
+Wrap the SQL or ORM store once at startup. By default, `rbac.NewCached` checks the primary revision on each lookup and caches only members who use the application. It compiles each active organization's roles once per revision. Supply `Store: cache.NewMemoryStore(ctx)` from `goforj.dev/cache` for in-process assignments.
 
-Call `store.Grants(ctx, scope, subject)` for one member. To cache those reads, call `WithCache` once at startup and use the returned store. The [SQLite example](examples/integrations/persistence/main.go) assigns Alice a role in a new database and checks her access with a process-local cache.
+The [ORM example](examples/integrations/loading/main.go) owns every write through one store, so it can set `SingleWriter: true` to skip database reads on warm requests. Leave it off when an independent worker, another server or a separate transaction can edit access.
+
+{{loading}}
+
+Use `Lookup` for the member's direct roles, effective grants and revision together. Use `Grants` when you only need permission checks. In both cases, resolve again on the next request.
+
+| Choose a loading mode | What it loads |
+| --- | --- |
+| `rbac.PerUser` (default) | One member on first use. Defaults to 65,536 entries total and a 15-minute lifetime. |
+| `rbac.PerScope` | All members of one organization when its first user arrives. |
+| `rbac.OnStartup` | All members of the organizations named in `Scopes` before the constructor returns. |
+
+See [loading modes and writer coordination](docs/administration.md#cache-active-members) for examples. Bulk modes use memory proportional to the selected membership.
+
+### WithCache · Grants
+
+For a shared cache of effective grants, call `WithCache` on the original store and use the returned store. If you already have a directory, pass it to `store.CachedGrants(ctx, directory, scope, subject)`. The [SQLite example](examples/integrations/persistence/main.go) assigns Alice a role in a new database and checks her access with a process-local cache.
 
 {{persistence}}
 

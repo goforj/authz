@@ -15,6 +15,7 @@ import (
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
@@ -46,6 +47,9 @@ func TestStores(t *testing.T) {
 			defer db.Close()
 			for _, adapter := range []string{"sql", "orm"} {
 				t.Run("upgrade-"+adapter, func(t *testing.T) { upgrade(t, db, tc.dialect, adapter) })
+				for name, mode := range map[string]rbac.LoadMode{"per-user": rbac.PerUser, "per-scope": rbac.PerScope, "startup": rbac.OnStartup} {
+					t.Run(adapter+"-"+name, func(t *testing.T) { localContract(t, db, tc.dialect, adapter, mode) })
+				}
 			}
 			open := func() *authzadmin.Store {
 				db, err := sql.Open(tc.driver, tc.dsn)
@@ -234,6 +238,16 @@ func openAdapter(db *sql.DB, dialect authzadmin.Dialect, prefix, adapter string)
 	return authzadmin.NewSQLWithPrefix(db, dialect, prefix)
 }
 
+// dropTables isolates repeated integration runs on the same database.
+func dropTables(t *testing.T, db *sql.DB, prefix string) {
+	t.Helper()
+	for _, table := range []string{"roles", "permissions", "role_permissions", "role_inheritance", "subject_roles", "audit_log", "revisions"} {
+		if _, err := db.Exec("DROP TABLE " + prefix + table); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // upgrade simulates an interrupted import, then checks history and incremental membership changes.
 func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect, adapter string) {
 	t.Helper()
@@ -243,17 +257,12 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect, adapter strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.SetMaxOpenConns(db.Stats().MaxOpenConnections)
 	db.SetMaxOpenConns(1)
 	if err = store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		for _, table := range []string{"roles", "permissions", "role_permissions", "role_inheritance", "subject_roles", "audit_log", "revisions"} {
-			if _, err := db.Exec("DROP TABLE " + prefix + table); err != nil {
-				t.Error(err)
-			}
-		}
-	}()
+	defer dropTables(t, db, prefix)
 	first := `{"Version":1,"Actor":"pat","Time":123,"Roles":{"viewer":{"Grants":["read"],"Parents":null}},"Members":{"alice":["viewer"]}}`
 	second := `{"Version":1,"Actor":"kim","Time":456,"Roles":{"viewer":{"Grants":["read"],"Parents":null}},"Members":{"alice":["viewer"],"bob":["viewer"]}}`
 	insert := "INSERT INTO " + prefix + "revisions (scope_key,revision,payload) VALUES ('north',?,?)"

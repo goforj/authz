@@ -15,12 +15,11 @@ import (
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
 	"goforj.dev/orm"
 )
 
@@ -112,9 +111,7 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	}
 	store := cache.NewMemoryStore(ctx)
 	if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-		client := redis.NewClient(&redis.Options{Addr: addr})
-		defer client.Close()
-		store = rediscache.New(rediscache.Config{Client: client})
+		store, _ = redistest.Open(t, addr)
 	}
 	directory, err := authzcache.New(store, "admin-contract", time.Minute)
 	if err != nil {

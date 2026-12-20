@@ -10,11 +10,10 @@ import (
 
 	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
-	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
 	"goforj.dev/orm"
 )
 
@@ -113,9 +112,7 @@ func BenchmarkGrants(b *testing.B) {
 	})
 	stores := map[string]authzcache.Store{"memory": cache.NewMemoryStore(ctx)}
 	if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-		client := redis.NewClient(&redis.Options{Addr: addr})
-		defer client.Close()
-		stores["redis"] = rediscache.New(rediscache.Config{Client: client})
+		stores["redis"], _ = redistest.Open(b, addr)
 	}
 	for name, c := range stores {
 		d, err := authzcache.New(c, fmt.Sprintf("bench-%d", time.Now().UnixNano()), time.Minute)

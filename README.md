@@ -578,7 +578,7 @@ fmt.Println("Can read:", grants.Can(read))
 // Can read: true
 ```
 
-For shared reads, pass `rediscache.New(rediscache.Config{Client: client})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
+For shared reads, pass `rediscache.New(rediscache.Config{Addr: addr})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
 
 ## Memory and Redis
 
@@ -597,9 +597,7 @@ const (
 ctx := context.Background()
 store := cache.NewMemoryStore(ctx)
 if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer client.Close()
-	store = rediscache.New(rediscache.Config{Client: client})
+	store = rediscache.New(rediscache.Config{Addr: addr})
 }
 directory, err := authzcache.New(store, fmt.Sprintf("demo-%d", time.Now().UnixNano()), time.Minute)
 if err != nil {

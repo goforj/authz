@@ -8,11 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
-	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
 	"goforj.dev/orm"
 )
 
@@ -45,13 +44,13 @@ func TestProcessRevocation(t *testing.T) {
 	if _, err := roles.Apply(ctx, scope, "operator", 0, rbac.Create("editor", "edit"), rbac.Assign("alice", "editor")); err != nil {
 		t.Fatal(err)
 	}
-	connect := func() (*rbac.Store, *redis.Client) {
-		client := redis.NewClient(&redis.Options{Addr: addr})
-		cached, err := roles.WithCache(rediscache.New(rediscache.Config{Client: client}), scope, time.Minute)
+	connect := func() (*rbac.Store, func() error) {
+		store, disconnect := redistest.Open(t, addr)
+		cached, err := roles.WithCache(store, scope, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return cached, client
+		return cached, disconnect
 	}
 	local, err := rbac.NewCached(ctx, roles, rbac.CacheConfig{Store: cache.NewMemoryStore(ctx)})
 	if err != nil {
@@ -67,7 +66,7 @@ func TestProcessRevocation(t *testing.T) {
 	if g, err := coordinated.Grants(ctx, scope, "alice"); err != nil || !g.Can("edit") {
 		t.Fatal("coordinated warmup", err)
 	}
-	reader, client := connect()
+	reader, disconnect := connect()
 	for range 2 {
 		if g, err := reader.Grants(ctx, scope, "alice"); err != nil || !g.Can("edit") {
 			t.Fatal(err)
@@ -95,14 +94,13 @@ func TestProcessRevocation(t *testing.T) {
 	if g, err := local.Grants(ctx, scope, "alice"); err != nil || g.Can("edit") {
 		t.Fatal("local missed peer commit", err)
 	}
-	if err := client.Close(); err != nil {
+	if err := disconnect(); err != nil {
 		t.Fatal(err)
 	}
 	if g, err := reader.Grants(ctx, scope, "alice"); err == nil || g.Can("edit") {
 		t.Fatal("closed cache client", err)
 	}
-	fresh, reconnected := connect()
-	defer reconnected.Close()
+	fresh, _ := connect()
 	if g, err := fresh.Grants(ctx, scope, "alice"); err != nil || g.Can("edit") {
 		t.Fatal("reconnect", err)
 	}

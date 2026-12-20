@@ -13,11 +13,10 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
-	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
 	"goforj.dev/orm"
 )
 
@@ -183,10 +182,9 @@ func TestMembershipRecovery(t *testing.T) {
 	if addr == "" {
 		t.Skip("requires Redis")
 	}
-	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer client.Close()
+	store, _ := redistest.Open(t, addr)
 	ctx := t.Context()
-	cacheStore := &recordingStore{Store: rediscache.New(rediscache.Config{Client: client})}
+	cacheStore := &recordingStore{Store: store}
 	s, err := rbac.NewCached(ctx, rbac.NewMemory(), rbac.CacheConfig{Store: cacheStore, SingleWriter: true})
 	if err != nil {
 		t.Fatal(err)

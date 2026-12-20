@@ -198,7 +198,7 @@ For a shared cache of effective grants, call `WithCache` on the original store a
 
 {{persistence}}
 
-For shared reads, pass `rediscache.New(rediscache.Config{Client: client})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
+For shared reads, pass `rediscache.New(rediscache.Config{Addr: addr})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
 
 ## Memory and Redis
 

@@ -2,7 +2,9 @@ package authzcache
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -212,5 +214,19 @@ func TestLateCacheHit(t *testing.T) {
 	got, err := d.Grants(ctx, "north", "alice", 1)
 	if err != context.Canceled || got.Can("read") {
 		t.Fatal(got, err)
+	}
+}
+
+// TestDirectoryKeyCompatibility keeps existing memory and Redis entries readable after a rolling update.
+func TestDirectoryKeyCompatibility(t *testing.T) {
+	for _, name := range []string{"north", "本社", strings.Repeat("x", 256)} {
+		d, err := New(memory{}, name, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("authz:v1:%x", sha256.Sum256([]byte(name+"\x00"+name+"\x00"+name)))
+		if key, err := d.key(name, name); err != nil || key != want {
+			t.Fatalf("changed the directory key: %q, %v", key, err)
+		}
 	}
 }

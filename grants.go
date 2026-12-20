@@ -8,7 +8,13 @@ import (
 
 // Grants holds an immutable set of effective permissions for one operation.
 // The zero value grants nothing. Resolve a new set after membership or policy changes.
-type Grants struct{ keys []Permission }
+type Grants struct {
+	// Catalog grants retain their immutable bit positions. External grants
+	// have no catalog and use a sorted list instead.
+	keys  []Permission
+	index map[Permission]int
+	mask  []uint64
+}
 
 // NewGrants validates permissions from a trusted external source.
 // Duplicate permissions count once. The caller retains ownership of the input.
@@ -23,11 +29,15 @@ func NewGrants(permissions ...Permission) (Grants, error) {
 	}
 	keys := slices.Clone(permissions)
 	slices.Sort(keys)
-	return Grants{slices.Compact(keys)}, nil
+	return Grants{keys: slices.Compact(keys)}, nil
 }
 
 // Allows tests a permission without allocating or contacting a store.
 func (g Grants) Allows(p Permission) bool {
+	if g.index != nil {
+		i, ok := g.index[p]
+		return ok && hasBit(g.mask, i)
+	}
 	_, ok := slices.BinarySearch(g.keys, p)
 	return ok
 }
@@ -41,34 +51,54 @@ func (g Grants) Require(p Permission) error {
 }
 
 // Permissions returns an independently editable list in ascending key order.
-func (g Grants) Permissions() []Permission { return slices.Clone(g.keys) }
+func (g Grants) Permissions() []Permission {
+	if g.index != nil {
+		return permissions(g.keys, g.mask)
+	}
+	return slices.Clone(g.keys)
+}
 
 // Grants combines the given roles for a batch of checks or a frontend response.
-// For a single decision, Snapshot.Allows avoids constructing the union.
+// A single role reuses its immutable mask. Multiple roles share the catalog
+// index and allocate only their union. Permissions materializes names on demand.
 func (s Snapshot) Grants(roles ...Role) Grants {
 	var union []uint64
-	for _, r := range roles {
-		mask, ok := s.masks[r]
-		if !ok {
-			continue
-		}
-		if union == nil {
-			union = slices.Clone(mask)
-			continue
-		}
-		for i, m := range mask {
-			union[i] |= m
+	if len(roles) == 1 {
+		union = s.masks[roles[0]]
+	} else {
+		for _, r := range roles {
+			mask, ok := s.masks[r]
+			if !ok {
+				continue
+			}
+			if union == nil {
+				union = slices.Clone(mask)
+				continue
+			}
+			for i, m := range mask {
+				union[i] |= m
+			}
 		}
 	}
-	return Grants{s.permissions(union)}
+	if len(union) == 0 {
+		return Grants{}
+	}
+	return Grants{keys: s.keys, index: s.index, mask: union}
 }
 
 // permissions visits only set bits in each word to export sparse grants.
-func (s Snapshot) permissions(mask []uint64) []Permission {
-	var out []Permission
+func permissions(keys []Permission, mask []uint64) []Permission {
+	size := 0
+	for _, word := range mask {
+		size += bits.OnesCount64(word)
+	}
+	if size == 0 {
+		return nil
+	}
+	out := make([]Permission, 0, size)
 	for i, word := range mask {
 		for word != 0 {
-			out = append(out, s.keys[i*64+bits.TrailingZeros64(word)])
+			out = append(out, keys[i*64+bits.TrailingZeros64(word)])
 			word &= word - 1
 		}
 	}
@@ -81,7 +111,7 @@ func (s Snapshot) permissions(mask []uint64) []Permission {
 func (s Snapshot) Catalog() Catalog {
 	c := Catalog{Permissions: slices.Clone(s.keys), Roles: make(map[Role][]Permission, len(s.masks))}
 	for role, mask := range s.masks {
-		c.Roles[role] = s.permissions(mask)
+		c.Roles[role] = permissions(s.keys, mask)
 	}
 	return c
 }

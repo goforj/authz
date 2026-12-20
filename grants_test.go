@@ -73,3 +73,34 @@ func TestGrantWords(t *testing.T) {
 		t.Fatal("allocation")
 	}
 }
+
+// TestPinnedGrants keeps older masks paired with their original key order when an editor replaces a graph.
+func TestPinnedGrants(t *testing.T) {
+	a := MustNew(Role("member").Can("view"), Role("admin").Can("change"))
+	previous := a.Grants("member")
+	if err := a.ReplaceRoles(1, Role("member").Can("change"), Role("admin").Can("view")); err != nil {
+		t.Fatal(err)
+	}
+	current := a.Grants("member")
+	if !previous.Can("view") || previous.Can("change") || current.Can("view") || !current.Can("change") {
+		t.Fatal("reused positions from another revision")
+	}
+	keys := previous.Permissions()
+	keys[0] = "change"
+	if !slices.Equal(previous.Permissions(), []Permission{"view"}) {
+		t.Fatal("mutated an exported grant")
+	}
+	for _, g := range []Grants{a.Grants("unknown"), a.Grants("unknown", "missing"), MustNew(Role("empty").Can()).Grants("empty")} {
+		if g.Can("view") || g.Can("change") || len(g.Permissions()) != 0 {
+			t.Fatal("unknown role inherited catalog keys")
+		}
+	}
+	s := a.Snapshot()
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !s.Grants("member").Can("change") {
+			panic("missing grant")
+		}
+	}); allocs != 0 {
+		t.Fatal("single-role check allocated", allocs)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
@@ -22,15 +23,19 @@ func main() {
 	}
 }
 
-// run uses a private SQLite database to keep the example repeatable.
+// run keeps the role history in a SQLite file for the lifetime of the example.
 func run() error {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite3", ":memory:")
+	dir, err := os.MkdirTemp("", "authz-roles-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "roles.db"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 	source, err := ormrbac.Open(db, orm.Config{Dialect: orm.SQLite}, "authz_")
 	if err != nil {
 		return err

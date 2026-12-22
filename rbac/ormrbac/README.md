@@ -24,7 +24,9 @@ Use `roles.Scope("north").As("provisioner")` only after checking the editor's au
 
 ## Cache active members
 
-After migration, pass the result of `Open` to `rbac.NewCached`. The [runnable SQLite example](../../examples/integrations/loading/main.go) uses GoForj Cache. The default loads one user at a time. If several requests need the same scope, they can share a primary revision query that starts after they arrive.
+After migration, pass the result of `Open` to `rbac.NewCached`. Use the returned store for both reads and edits. It commits changes to the database before updating the cache, even in single-writer mode.
+
+The [SQLite example](../../examples/integrations/loading/main.go) uses a database file for role history and GoForj Cache for active memberships. The default loads one user at a time. If several requests need the same scope, they can share a primary revision query that starts after they arrive.
 
 ```go
 return rbac.NewCached(ctx, roles, rbac.CacheConfig{

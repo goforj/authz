@@ -66,7 +66,8 @@ func (m Member) Direct(name authz.Role) ([]authz.Permission, []authz.Role, bool)
 
 const maxLocalScopes = 4096
 
-// NewCached returns a store that publishes its committed edits to memory.
+// NewCached returns a store that writes through source and caches committed data.
+// All loading modes preserve the source's storage and transaction behavior.
 // Use the returned store for reads and writes. Borrowed transactions and
 // request-specific ORM sessions are ineligible. Run migrations before OnStartup.
 // Keep SingleWriter disabled when independent processes can change permissions.

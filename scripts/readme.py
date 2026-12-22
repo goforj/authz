@@ -40,7 +40,7 @@ for file in sorted(examples.rglob("main.go")):
         resolve = service[service.index("func (s service) resolve"):service.index("// change replaces")].strip()
         text = text.replace("{{versioned}}", "```go\n" + resolve + "\n```")
     if name == "loading":
-        body = body[body.index("\troles, err := rbac.NewCached"):]
+        body = body[body.index("\tsource, err := ormrbac.Open"):]
     if name == "persistence":
         body = body[body.index("\tstore, err = store.WithCache"):]
     if name == "distributed":

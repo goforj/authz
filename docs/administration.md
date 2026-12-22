@@ -52,7 +52,7 @@ Subject lookups by role or permission scan the view's membership and sort the ma
 
 ## Storage and history
 
-`NewMemory()` retains all revisions for the lifetime of the store. For durable history, open a Go `database/sql` pool with your driver, then call `NewSQL(db, dialect)`. Choose `SQLite`, `MySQL` (InnoDB) or `Postgres`. The application owns the pool. The [SQLite program](../examples/integrations/persistence/main.go) uses a temporary in-memory database. Use a file for persistence across restarts.
+`NewMemory()` retains all revisions for the lifetime of the store. For durable history, open a Go `database/sql` pool with your driver, then call `NewSQL(db, dialect)`. Choose `SQLite`, `MySQL` (InnoDB) or `Postgres`. The application owns the pool. The [SQLite program](../examples/integrations/persistence/main.go) creates a temporary database file and removes it on exit. In an application, keep the database file across restarts.
 
 Run `store.Migrate(ctx)` with a deployment account before serving traffic. The runtime account needs SELECT and INSERT, plus UPDATE on the five relationship and catalog tables. Use `rbac.NewSQLWithPrefix(db, rbac.Postgres, "billing_")` for a separate set of tables. The prefix replaces `authz_` and must match `[a-z][a-z0-9_]{0,39}`. Use a separate cache namespace per database and prefix.
 
@@ -103,7 +103,9 @@ if err != nil {
 }
 ```
 
-Use `roles` for reads and edits. By default a warm lookup checks the scope's revision on the primary database. When two revision queries for the same scope are already running, later callers share the next query. A request that arrives after a revocation cannot join a query that started before the change.
+Use `roles` for reads and edits. With a SQL or ORM source, all loading modes commit role definitions, assignments and audit history to the database before publishing the change to the cache. An empty cache recovers from the database. A rolled-back edit never becomes a cached grant.
+
+By default a warm lookup checks the scope's revision on the primary database. When two revision queries for the same scope are already running, later callers share the next query. A request that arrives after a revocation cannot join a query that started before the change.
 
 A new revision from another writer reloads that scope on demand. Concurrent misses on the same store share the role graph load and one assignment query per requested member. If the caller loading an entry cancels, callers that are still waiting can retry. Database and cache failures stop the lookup.
 

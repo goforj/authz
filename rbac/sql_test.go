@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,8 @@ type script struct {
 	actor              string
 	missing, orphan    bool
 	commits, rollbacks int
+	reads              []string
+	subjects           []string
 }
 
 var outage = errors.New("offline")
@@ -72,9 +75,15 @@ func (s *script) ExecContext(_ context.Context, q string, _ []driver.NamedValue)
 }
 
 // QueryContext returns a graph and optional legacy record for a single scope.
-func (s *script) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+func (s *script) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	if s.fail != "" && strings.Contains(q, s.fail) {
 		return nil, outage
+	}
+	if strings.Contains(q, "FROM authz_subject_roles") {
+		s.reads = append(s.reads, q)
+		for _, arg := range args[3:] {
+			s.subjects = append(s.subjects, arg.Value.(string))
+		}
 	}
 	switch {
 	case strings.Contains(q, "LEFT JOIN"):
@@ -155,7 +164,7 @@ func TestSQL(t *testing.T) {
 		if strings.Contains(d.bind("?,?,?,?,?"), "$5") != (dialect == Postgres) {
 			t.Fatal("binding")
 		}
-		n, rec, err := d.load(ctx, "north", 0, membership{subject: "alice"})
+		n, rec, err := d.load(ctx, "north", 0, membership{Subject: "alice"})
 		if err != nil || n != 1 || rec.Roles["editor"].Grants[0] != "read" || rec.Roles["editor"].Parents[0] != "viewer" || rec.Members["alice"][0] != "editor" {
 			t.Fatal(rec, err)
 		}
@@ -300,5 +309,31 @@ func TestWriteCount(t *testing.T) {
 				t.Fatal(err, fake.commits, fake.rollbacks)
 			}
 		})
+	}
+}
+
+// TestBatchRead checks the bound arguments and read count for a repeated
+// subject. Input order still determines the order in which changes apply.
+func TestBatchRead(t *testing.T) {
+	fake := &script{actor: "owner", head: 3}
+	db := sql.OpenDB(fake)
+	defer db.Close()
+	store, err := NewSQL(db, Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := affectedMembers([]Change{Assign("bob", "editor"), Remove("ann", "editor"), Assign("ann", "editor"), Assign("bob", "reader")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.backend.load(t.Context(), "north", 3, filter); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.reads) != 1 || !strings.Contains(fake.reads[0], "subject_key IN ($4,$5)") || !slices.Equal(fake.subjects, []string{"ann", "bob"}) {
+		t.Fatal("expected one parameterized read per unique set", fake.reads, fake.subjects)
+	}
+	fake.fail = "FROM authz_subject_roles"
+	if err := store.Scope("north").As("owner").Apply(t.Context(), 3, Remove("ann", "editor"), Assign("bob", "editor")); err != outage || fake.commits != 0 {
+		t.Fatal("missing assignment data reached a write", err, fake.commits)
 	}
 }

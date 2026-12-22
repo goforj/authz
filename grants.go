@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math/bits"
 	"slices"
+
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Grants holds an immutable set of effective permissions for one operation.
@@ -23,7 +25,7 @@ func NewGrants(permissions ...Permission) (Grants, error) {
 		return Grants{}, errors.New("authz: too many grants")
 	}
 	for _, p := range permissions {
-		if !validKey(string(p)) {
+		if !identifier.Valid(string(p)) {
 			return Grants{}, errors.New("authz: invalid grant")
 		}
 	}

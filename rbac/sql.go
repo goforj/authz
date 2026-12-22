@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/internal/identifier"
 	"github.com/goforj/authz/rbac/internal/driver"
 )
 
@@ -111,7 +113,7 @@ func (d *database) backfill(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !valid(scope) || n == 0 {
+		if !identifier.Valid(scope) || n == 0 {
 			return ErrInvalid
 		}
 		rec, err := decode(raw)
@@ -123,7 +125,7 @@ func (d *database) backfill(ctx context.Context) error {
 		}
 		var old record
 		if n > 1 {
-			_, old, err = d.load(ctx, scope, n-1, membership{all: true})
+			_, old, err = d.load(ctx, scope, n-1, membership{All: true})
 			if err != nil {
 				return err
 			}
@@ -158,31 +160,41 @@ func (d *database) load(ctx context.Context, scope string, n uint64, members mem
 	if err != nil {
 		return 0, record{}, err
 	}
-	if !valid(rec.Actor) {
+	if !identifier.Valid(rec.Actor) {
 		return 0, record{}, ErrInvalid
 	}
-	for _, r := range relations {
-		if r.table == "permissions" || (r.table == "subject_roles" && !members.all && members.subject == "") {
-			continue
+	for _, kind := range []driver.Kind{driver.RoleName, driver.Grant, driver.ParentRole} {
+		if err := d.readRows(ctx, scope, n, nil, relations[kind], rec); err != nil {
+			return 0, record{}, err
 		}
-		if err := d.readRows(ctx, scope, n, members.subject, r, rec); err != nil {
+	}
+	for batch := range members.Batches {
+		if err := d.readRows(ctx, scope, n, batch, relations[driver.Assignment], rec); err != nil {
 			return 0, record{}, err
 		}
 	}
 	return n, rec, nil
 }
 
-// readRows limits the potentially large assignment table to one subject on grant lookups.
-func (d *database) readRows(ctx context.Context, scope string, n uint64, subject string, r relation, rec record) error {
+// readRows uses the scope and subject prefix of the assignment primary key.
+func (d *database) readRows(ctx context.Context, scope string, n uint64, subjects []string, r relation, rec record) error {
 	fields := r.owner + ",''"
 	if r.target != "" {
 		fields = r.owner + "," + r.target
 	}
 	q := "SELECT " + fields + " FROM " + d.prefix + r.table + " WHERE scope_key=? AND revision<=? AND (end_revision IS NULL OR end_revision>?)"
-	args := []any{scope, n, n}
-	if subject != "" && r.table == "subject_roles" {
+	// Graph and point reads fit on the stack. Only a batch needs more space.
+	args := make([]any, 0, 4)
+	args = append(args, scope, n, n)
+	if len(subjects) == 1 {
 		q += " AND subject_key=?"
-		args = append(args, subject)
+		args = append(args, subjects[0])
+	} else if len(subjects) > 1 {
+		q += " AND subject_key IN (?" + strings.Repeat(",?", len(subjects)-1) + ")"
+		args = slices.Grow(args, len(subjects))
+		for _, subject := range subjects {
+			args = append(args, subject)
+		}
 	}
 	if r.target != "" {
 		q += " ORDER BY " + r.owner + ",position_index"

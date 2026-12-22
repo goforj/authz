@@ -10,12 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Store is the subset implemented by GoForj's memory and Redis stores.
@@ -38,26 +36,19 @@ type Directory struct {
 
 // New isolates an application namespace and requires a positive expiry.
 func New(store Store, namespace string, ttl time.Duration) (*Directory, error) {
-	if !valid(namespace) || ttl <= 0 {
+	if !identifier.Valid(namespace) || ttl <= 0 {
 		return nil, errors.New("authzcache: invalid namespace or expiry")
 	}
 	return &Directory{store, namespace, ttl}, nil
 }
 
-const maxKeyBytes = 256
-
-// valid prevents lossy JSON encoding and ambiguous scope names.
-func valid(s string) bool {
-	return s != "" && len(s) <= maxKeyBytes && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
-}
-
 // key uses unambiguous fields and fixed length keys across cache drivers.
 func (d *Directory) key(scope, subject string) (string, error) {
-	if !valid(scope) || !valid(subject) {
+	if !identifier.Valid(scope) || !identifier.Valid(subject) {
 		return "", errors.New("authzcache: invalid scope or subject")
 	}
 	// Keep the original key format without allocating intermediate strings.
-	buf := make([]byte, 0, 3*maxKeyBytes+2)
+	buf := make([]byte, 0, 3*identifier.MaxBytes+2)
 	buf = append(buf, d.namespace...)
 	buf = append(buf, 0)
 	buf = append(buf, scope...)
@@ -82,11 +73,11 @@ func (d *Directory) PutRoles(ctx context.Context, scope, subject string, roles [
 
 // validRoles bounds decoded membership before it reaches application code.
 func validRoles(roles []authz.Role) bool {
-	if len(roles) > 16384 {
+	if len(roles) > identifier.MaxKeys {
 		return false
 	}
 	for _, r := range roles {
-		if !valid(string(r)) {
+		if !identifier.Valid(string(r)) {
 			return false
 		}
 	}

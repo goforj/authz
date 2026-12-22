@@ -2,8 +2,10 @@ package rbac
 
 import (
 	"context"
+	"slices"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Scope binds reads and edits to one organization.
@@ -29,28 +31,20 @@ type Editor struct {
 func (s Scope) As(actor string) Editor { return Editor{s, actor} }
 
 // Apply commits a revision-checked batch without returning a full administrative view.
-// Role edits and changes to one subject read only the affected membership. Removing
-// a role or editing several subjects requires the entire assignment set.
+// SQL and ORM read only the named subjects' assignments, in batches. Deleting
+// a role requires all assignments so an unrelated member cannot lose access.
 func (e Editor) Apply(ctx context.Context, expected uint64, changes ...Change) error {
 	return e.edit(ctx, &expected, changes...)
 }
 
 // edit selects the smallest view that can validate every change in this batch.
 func (e Editor) edit(ctx context.Context, expected *uint64, changes ...Change) error {
-	if !valid(e.actor) || len(changes) == 0 || (expected != nil && *expected >= 1<<63-1) {
+	if !identifier.Valid(e.actor) || len(changes) == 0 || (expected != nil && *expected >= 1<<63-1) {
 		return ErrInvalid
 	}
-	var members membership
-	for _, change := range changes {
-		m := change.members
-		if m.subject != "" && !valid(m.subject) {
-			return ErrInvalid
-		}
-		if members.all || m.all || (m.subject != "" && members.subject != "" && members.subject != m.subject) {
-			members = membership{all: true}
-		} else if m.subject != "" {
-			members = m
-		}
+	members, err := affectedMembers(changes)
+	if err != nil {
+		return err
 	}
 	old, err := e.scope.store.read(ctx, e.scope.key, 0, members)
 	if err != nil {
@@ -61,6 +55,38 @@ func (e Editor) edit(ctx context.Context, expected *uint64, changes ...Change) e
 	}
 	_, err = e.scope.store.publish(ctx, e.scope.key, e.actor, old, changes...)
 	return err
+}
+
+// affectedMembers deduplicates the read set without reordering edits. Keep
+// single-subject changes allocation-free, including a remove followed by an add.
+func affectedMembers(changes []Change) (membership, error) {
+	var first string
+	var others []string
+	var all bool
+	for _, change := range changes {
+		all = all || change.deletesRole
+		subject := change.subject
+		if subject == "" || subject == first {
+			continue
+		}
+		if !identifier.Valid(subject) {
+			return membership{}, ErrInvalid
+		}
+		if first == "" {
+			first = subject
+		} else if !all {
+			others = append(others, subject)
+		}
+	}
+	if all {
+		return membership{All: true}, nil
+	}
+	if len(others) == 0 {
+		return membership{Subject: first}, nil
+	}
+	subjects := append(others, first)
+	slices.Sort(subjects)
+	return membership{All: true, Filter: slices.Compact(subjects)}, nil
 }
 
 // CreateRole creates a role with optional direct permissions.

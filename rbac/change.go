@@ -5,12 +5,14 @@ import (
 	"slices"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Change is a reusable edit for Store.Apply. The zero value is invalid.
 type Change struct {
-	members membership
-	apply   func(record) error
+	apply       func(record) error
+	subject     string
+	deletesRole bool
 }
 
 // Create registers a new role with optional direct grants.
@@ -27,7 +29,7 @@ func Create(name authz.Role, keys ...authz.Permission) Change {
 
 // Delete removes an unreferenced role. Detach parents and remove assignments first.
 func Delete(name authz.Role) Change {
-	return Change{members: membership{all: true}, apply: func(rec record) error {
+	return Change{deletesRole: true, apply: func(rec record) error {
 		if _, exists := rec.Roles[name]; !exists {
 			return authz.ErrUnknownRole
 		}
@@ -95,7 +97,7 @@ func Remove(subject string, roles ...authz.Role) Change {
 // links requires referenced roles to exist at this step of the batch.
 func links(child authz.Role, subject string, roles []authz.Role, add, inherit bool) Change {
 	owned := slices.Clone(roles)
-	return Change{members: membership{subject: subject}, apply: func(rec record) error {
+	return Change{subject: subject, apply: func(rec record) error {
 		if len(owned) == 0 {
 			return ErrInvalid
 		}
@@ -113,7 +115,7 @@ func links(child authz.Role, subject string, roles []authz.Role, add, inherit bo
 			rec.Roles[child] = r
 			return nil
 		}
-		if !valid(subject) {
+		if !identifier.Valid(subject) {
 			return ErrInvalid
 		}
 		next := merge(rec.Members[subject], owned, add)

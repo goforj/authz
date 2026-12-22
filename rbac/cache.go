@@ -9,17 +9,22 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/internal/identifier"
 )
+
+// cacheable excludes borrowed transactions and request-dependent ORM reads
+// from every cache entry point. Their results only apply within that session.
+func (s *Store) cacheable() bool {
+	d, ok := s.backend.(adapter)
+	return !ok || d.Cacheable()
+}
 
 // WithCache returns a copy that uses the supplied cache for Grants. Both stores
 // share the same history. The original store keeps its own cache configuration.
 // Configure once at startup with a unique namespace per database and table prefix.
 // The caller owns the cache. Rotate the namespace after restoring a backup.
 func (s *Store) WithCache(cache authzcache.Store, namespace string, ttl time.Duration) (*Store, error) {
-	if s.local != nil {
-		return nil, ErrInvalid
-	}
-	if d, ok := s.backend.(adapter); ok && !d.Cacheable() {
+	if s.local != nil || !s.cacheable() {
 		return nil, ErrInvalid
 	}
 	directory, err := authzcache.New(grantSlots{cache, grantPrefix(namespace)}, namespace, ttl)
@@ -48,7 +53,7 @@ func (s *Store) cacheScope(scope string) string {
 // Only an exact authzcache.ErrMiss triggers a fill. Wrapped or joined failures
 // propagate without falling back to an older revision.
 func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
-	if d, ok := s.backend.(adapter); ok && !d.Cacheable() {
+	if !s.cacheable() {
 		return authz.Grants{}, ErrInvalid
 	}
 	grants, err := s.cachedGrants(ctx, directory, scope, subject)
@@ -57,7 +62,7 @@ func (s *Store) CachedGrants(ctx context.Context, directory *authzcache.Director
 
 // cachedGrants shares a fill without letting one waiter's context control the other callers.
 func (s *Store) cachedGrants(ctx context.Context, directory *authzcache.Directory, scope, subject string) (authz.Grants, error) {
-	if !valid(scope) || !valid(subject) {
+	if !identifier.Valid(scope) || !identifier.Valid(subject) {
 		return authz.Grants{}, ErrInvalid
 	}
 	rev, err := s.backend.head(ctx, scope)
@@ -84,18 +89,17 @@ type fillKey struct {
 func (s *Store) fill(ctx context.Context, key fillKey) (authz.Grants, error) {
 	directory, scope, subject, rev := key.directory, key.scope, key.subject, key.revision
 	cacheScope := s.cacheScope(scope)
-	grants, err := directory.Grants(ctx, cacheScope, subject, rev)
-	if err != authzcache.ErrMiss {
+	if grants, err := directory.Grants(ctx, cacheScope, subject, rev); err != authzcache.ErrMiss {
 		return grants, err
 	}
-	grants, err = s.resolve(ctx, scope, subject, rev)
+	member, err := s.resolve(ctx, scope, subject, rev)
 	if err != nil {
 		return authz.Grants{}, err
 	}
-	if err := directory.PutGrants(ctx, cacheScope, subject, rev, grants); err != nil {
+	if err := directory.PutGrants(ctx, cacheScope, subject, rev, member.Grants); err != nil {
 		return authz.Grants{}, err
 	}
-	return grants, nil
+	return member.Grants, nil
 }
 
 // head reads the memory revision without decoding a snapshot.
@@ -110,18 +114,11 @@ func (m *memory) head(ctx context.Context, scope string) (uint64, error) {
 // WithCache enables revision checks and cache fills as described by CachedGrants.
 // Cache failures return an error and no grants.
 func (s *Store) Grants(ctx context.Context, scope, subject string) (authz.Grants, error) {
-	if s.local != nil {
-		member, err := s.lookup(ctx, scope, subject)
-		return member.Grants, err
-	}
 	if s.directory != nil {
 		return s.CachedGrants(ctx, s.directory, scope, subject)
 	}
-	if !valid(scope) || !valid(subject) {
-		return authz.Grants{}, ErrInvalid
-	}
-	grants, err := s.resolve(ctx, scope, subject, 0)
-	return checkedGrants(ctx, grants, err)
+	member, err := s.lookup(ctx, scope, subject)
+	return member.Grants, err
 }
 
 // checkedGrants discards a successful lookup when the last query or shared fill
@@ -134,32 +131,6 @@ func checkedGrants(ctx context.Context, grants authz.Grants, err error) (authz.G
 		return authz.Grants{}, err
 	}
 	return grants, nil
-}
-
-// resolve reuses only a graph from the exact authoritative revision.
-func (s *Store) resolve(ctx context.Context, scope, subject string, rev uint64) (authz.Grants, error) {
-	// The memory history is immutable. Reuse its validated view only while
-	// the log still points to that committed revision.
-	if m, ok := s.backend.(*memory); ok {
-		m.mu.RLock()
-		latest, exists := m.latest[scope]
-		log := m.log[scope]
-		m.mu.RUnlock()
-		if exists && latest.revision == uint64(len(log)) && len(log[latest.revision-1]) != 0 && (rev == 0 || rev == latest.revision) {
-			if err := ctx.Err(); err != nil {
-				return authz.Grants{}, err
-			}
-			return latest.Grants(subject), nil
-		}
-	}
-	if s.graphs != nil {
-		return s.graphs.grants(ctx, s, scope, subject, rev)
-	}
-	v, err := s.read(ctx, scope, rev, membership{subject: subject})
-	if err != nil {
-		return authz.Grants{}, err
-	}
-	return v.Grants(subject), nil
 }
 
 // grantSlots caps the shared grant cache at 65536 entries per namespace.

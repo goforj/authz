@@ -143,6 +143,21 @@ func TestLocalConfiguration(t *testing.T) {
 	}
 }
 
+// TestStartupPreflight rejects invalid configuration before consulting the database.
+func TestStartupPreflight(t *testing.T) {
+	source, d := observedStore(t)
+	d.loadErr = outage
+	for _, cfg := range []CacheConfig{
+		{Load: OnStartup, Scopes: []string{"north", "north"}},
+		{Load: OnStartup, Scopes: []string{"north", " "}},
+		{Load: PerUser, Store: localFixture(), Scopes: []string{"north"}},
+	} {
+		if _, err := NewCached(t.Context(), source, cfg); err != ErrInvalid || d.loads.Load() != 0 {
+			t.Fatal("invalid settings performed I/O", err, d.loads.Load())
+		}
+	}
+}
+
 type observedDriver struct {
 	testDriver
 	loads, bulk, heads, points            atomic.Int64
@@ -167,12 +182,15 @@ func (d *observedDriver) Load(_ context.Context, _ string, _ uint64, m driver.Me
 	defer d.mu.Unlock()
 	rec := d.record
 	rec.Members = map[string][]authz.Role{}
-	if m.All {
-		d.bulk.Add(1)
-	}
-	for user, roles := range d.record.Members {
-		if m.All || m.Subject == user {
-			rec.Members[user] = roles
+	for batch := range m.Batches {
+		if batch == nil {
+			d.bulk.Add(1)
+			maps.Copy(rec.Members, d.record.Members)
+		}
+		for _, user := range batch {
+			if roles, ok := d.record.Members[user]; ok {
+				rec.Members[user] = roles
+			}
 		}
 	}
 	return d.rev, rec, d.loadErr
@@ -553,8 +571,8 @@ func TestConditionalEditor(t *testing.T) {
 	if err := editor.Apply(ctx, 2, Assign("ann", "reader"), Assign("bob", "reader")); err != nil {
 		t.Fatal(err)
 	}
-	if d.bulk.Load() != 1 {
-		t.Fatal("two accounts need a complete batch")
+	if d.bulk.Load() != 0 {
+		t.Fatal("two accounts loaded unrelated memberships")
 	}
 	requireMember(t, s, "bob", 3, []authz.Role{"reader"}, "read")
 	if err := editor.Apply(ctx, 3, Remove("ann", "reader"), Delete("reader")); err != ErrInUse {

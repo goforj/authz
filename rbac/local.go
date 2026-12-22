@@ -11,6 +11,7 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/internal/identifier"
 	"github.com/goforj/authz/rbac/internal/driver"
 )
 
@@ -46,24 +47,6 @@ type CacheConfig struct {
 	SingleWriter bool
 }
 
-// Member contains direct roles and their effective grants from one revision.
-// The caller owns Roles. A role can be assigned without granting any permissions.
-type Member struct {
-	// Revision pins the definition and assignment together for a conditional edit.
-	Revision uint64
-	// Roles names the subject's direct assignments, including roles with no grants.
-	Roles []authz.Role
-	// Grants includes permissions inherited from other roles.
-	Grants      authz.Grants
-	definitions map[authz.Role]role
-}
-
-// Direct inspects a role in the scope before delegating it at this revision.
-// The subject need not hold the role. Check Roles for actual assignments.
-func (m Member) Direct(name authz.Role) ([]authz.Permission, []authz.Role, bool) {
-	return direct(m.definitions, name)
-}
-
 const maxLocalScopes = 4096
 
 // NewCached returns a store that writes through source and caches committed data.
@@ -75,21 +58,45 @@ const maxLocalScopes = 4096
 // For the default [PerUser] mode, pass CacheConfig{Store: cache.NewMemoryStore(ctx)}
 // with goforj.dev/cache. [PerScope] needs only Load. [OnStartup] also requires
 // Scopes. Use the original uncached source for each configuration.
+//
+// An ineligible source or incompatible mode settings return [ErrInvalid].
+// Check Store for PerUser, Scopes for OnStartup, and leave MaxUsers and
+// TTL at zero in both bulk modes. No scope is loaded until all keys pass validation.
 func NewCached(ctx context.Context, source *Store, cfg CacheConfig) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if source.local != nil || source.directory != nil || cfg.Load > OnStartup || cfg.MaxUsers < 0 ||
-		(cfg.Load != PerUser && (cfg.TTL != 0 || cfg.MaxUsers != 0)) ||
-		(cfg.Load == OnStartup) != (len(cfg.Scopes) > 0) || len(cfg.Scopes) > maxLocalScopes {
+	if source.local != nil || source.directory != nil || !source.cacheable() {
 		return nil, ErrInvalid
 	}
-	if d, ok := source.backend.(adapter); ok && !d.Cacheable() {
+	local, err := cfg.prepare()
+	if err != nil {
+		return nil, err
+	}
+	store := *source
+	store.local = local
+	for _, scope := range cfg.Scopes {
+		if err := local.scopes[scope].load(ctx, &store, scope, 0); err != nil {
+			return nil, err
+		}
+	}
+	return &store, nil
+}
+
+// prepare checks every scope before OnStartup spends a database read on any of them.
+func (cfg CacheConfig) prepare() (*localCache, error) {
+	local := &localCache{
+		mode:     cfg.Load,
+		verify:   !cfg.SingleWriter,
+		scopes:   make(map[string]*localScope),
+		external: make(map[string]int),
+	}
+	if cfg.Load != PerUser && (cfg.TTL != 0 || cfg.MaxUsers != 0) {
 		return nil, ErrInvalid
 	}
-	local := &localCache{mode: cfg.Load, verify: !cfg.SingleWriter, scopes: make(map[string]*localScope), external: make(map[string]int)}
-	if cfg.Load == PerUser {
-		if cfg.Store == nil {
+	switch cfg.Load {
+	case PerUser:
+		if cfg.Store == nil || cfg.MaxUsers < 0 || len(cfg.Scopes) != 0 {
 			return nil, ErrInvalid
 		}
 		if cfg.TTL == 0 {
@@ -105,55 +112,24 @@ func NewCached(ctx context.Context, source *Store, cfg CacheConfig) (*Store, err
 			return nil, err
 		}
 		local.directory = d
-	}
-	store := *source
-	store.local = local
-	for _, scope := range cfg.Scopes {
-		if !valid(scope) || local.scopes[scope] != nil {
+	case PerScope:
+		if len(cfg.Scopes) != 0 {
 			return nil, ErrInvalid
 		}
-		entry := new(localScope)
-		local.scopes[scope] = entry
-		if err := entry.load(ctx, &store, scope, 0); err != nil {
-			return nil, err
+	case OnStartup:
+		if len(cfg.Scopes) == 0 || len(cfg.Scopes) > maxLocalScopes {
+			return nil, ErrInvalid
 		}
-	}
-	return &store, nil
-}
-
-// Lookup resolves direct membership and effective permissions together. On
-// uncached stores it reads the role graph and only this subject's assignments.
-func (s *Store) Lookup(ctx context.Context, scope, subject string) (Member, error) {
-	member, err := s.lookup(ctx, scope, subject)
-	if s.local != nil && s.local.mode != PerUser {
-		member.Roles = slices.Clone(member.Roles)
-	}
-	return member, err
-}
-
-// lookup lets Grants use immutable bulk assignments without exporting or copying them.
-func (s *Store) lookup(ctx context.Context, scope, subject string) (Member, error) {
-	if !valid(scope) || !valid(subject) {
-		return Member{}, ErrInvalid
-	}
-	if err := ctx.Err(); err != nil {
-		return Member{}, err
-	}
-	if s.local == nil {
-		v, err := s.read(ctx, scope, 0, membership{subject: subject})
-		if err != nil {
-			return Member{}, err
+		for _, scope := range cfg.Scopes {
+			if !identifier.Valid(scope) || local.scopes[scope] != nil {
+				return nil, ErrInvalid
+			}
+			local.scopes[scope] = new(localScope)
 		}
-		return Member{v.revision, v.Roles(subject), v.Grants(subject), v.data.Roles}, nil
+	default:
+		return nil, ErrInvalid
 	}
-	member, err := s.local.lookup(ctx, s, scope, subject)
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil {
-		return Member{}, err
-	}
-	return member, nil
+	return local, nil
 }
 
 type localCache struct {
@@ -241,7 +217,7 @@ func (c *localCache) writing(scope string) bool {
 // This process verifies revisions during the callback and reloads the scope afterward.
 // Independent readers must leave SingleWriter disabled.
 func (s Scope) ExternalWrite(write func() error) error {
-	if !valid(s.key) || write == nil {
+	if !identifier.Valid(s.key) || write == nil {
 		return ErrInvalid
 	}
 	c := s.store.local
@@ -276,7 +252,7 @@ func (e *localScope) load(ctx context.Context, s *Store, scope string, minimum u
 		if current != nil && current.revision >= minimum {
 			return struct{}{}, nil
 		}
-		v, err := s.read(ctx, scope, minimum, membership{all: s.local.mode != PerUser})
+		v, err := s.read(ctx, scope, minimum, membership{All: s.local.mode != PerUser})
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -416,17 +392,13 @@ func (s *Store) assignments(ctx context.Context, scope string, n uint64, subject
 		return b.Assignments(ctx, scope, n, subject)
 	case *database:
 		rec := record{Members: make(map[string][]authz.Role)}
-		err := b.readRows(ctx, scope, n, subject, relations[driver.Assignment], rec)
+		err := b.readRows(ctx, scope, n, []string{subject}, relations[driver.Assignment], rec)
 		return rec.Members[subject], err
 	default:
-		m := b.(*memory)
-		m.mu.RLock()
-		current := m.latest[scope]
-		m.mu.RUnlock()
-		if current.revision == n {
+		if current := b.(*memory).current(scope, n); current != nil {
 			return current.Roles(subject), ctx.Err()
 		}
-		_, rec, err := s.backend.load(ctx, scope, n, membership{subject: subject})
+		_, rec, err := s.backend.load(ctx, scope, n, membership{Subject: subject})
 		return rec.Members[subject], err
 	}
 }
@@ -442,11 +414,15 @@ func (c *localCache) publish(ctx context.Context, scope string, next View, chang
 	if pending == nil {
 		return
 	}
+	// A role transfer can remove and assign roles for the same member.
+	// Publish only the final membership, once per warm subject.
+	refreshed := make(map[string]bool)
 	for _, change := range changes {
-		subject := change.members.subject
-		if subject == "" {
+		subject := change.subject
+		if subject == "" || refreshed[subject] {
 			continue
 		}
+		refreshed[subject] = true
 		_, err := c.directory.Roles(ctx, pending.namespace, subject)
 		if err == authzcache.ErrMiss {
 			continue
@@ -479,7 +455,7 @@ func (e *localScope) advance(mode LoadMode, next View, changes []Change, committ
 	}
 	var refresh bool
 	for _, change := range changes {
-		subject := change.members.subject
+		subject := change.subject
 		if subject == "" {
 			continue
 		}

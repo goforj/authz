@@ -25,15 +25,16 @@ type graphKey struct {
 
 type graph struct {
 	graphKey
-	snapshot authz.Snapshot
+	snapshot    authz.Snapshot
+	definitions map[authz.Role]role
 }
 
-// grants pins a fresh revision before consulting the local catalog or membership.
-func (g *graphs) grants(ctx context.Context, s *Store, scope, subject string, n uint64) (authz.Grants, error) {
+// lookup pins a fresh revision before consulting the local catalog or membership.
+func (g *graphs) lookup(ctx context.Context, s *Store, scope, subject string, n uint64) (Member, error) {
 	if n == 0 {
 		head, err := g.source.Head(ctx, scope)
 		if err != nil || head == 0 {
-			return authz.Grants{}, err
+			return Member{}, err
 		}
 		n = head
 	}
@@ -46,17 +47,17 @@ func (g *graphs) grants(ctx context.Context, s *Store, scope, subject string, n 
 			return refresh(ctx, s, slot, key)
 		})
 		if err != nil {
-			return authz.Grants{}, err
+			return Member{}, err
 		}
 	}
 	roles, err := g.source.Assignments(ctx, scope, n, subject)
 	if err != nil {
-		return authz.Grants{}, err
+		return Member{}, err
 	}
 	if err := entry.snapshot.ValidateRoles(roles...); err != nil {
-		return authz.Grants{}, err
+		return Member{}, err
 	}
-	return entry.snapshot.Grants(roles...), nil
+	return Member{n, roles, entry.snapshot.Grants(roles...), entry.definitions}, nil
 }
 
 // refresh rechecks the slot after joining the flight. A slow read must not
@@ -70,7 +71,7 @@ func refresh(ctx context.Context, s *Store, slot *atomic.Pointer[graph], key gra
 	if err != nil {
 		return nil, err
 	}
-	entry := &graph{key, v.snapshot}
+	entry := &graph{key, v.snapshot, v.data.Roles}
 	if old == nil || old.scope != key.scope || old.revision < key.revision {
 		slot.CompareAndSwap(old, entry)
 	}

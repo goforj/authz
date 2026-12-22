@@ -3,6 +3,8 @@ package driver
 
 import (
 	"context"
+	"slices"
+
 	"github.com/goforj/authz"
 )
 
@@ -16,10 +18,30 @@ type Backend interface {
 	Append(context.Context, string, uint64, Record, Record) error
 }
 
-// Membership narrows point lookups without truncating explicit administrative views.
+// Membership selects assignments at one revision. The zero value reads only
+// the role graph. Subject selects a point lookup. All requests the scope's
+// assignments, optionally restricted to the distinct keys in Filter.
 type Membership struct {
 	All     bool
 	Subject string
+	Filter  []string
+}
+
+// Batches keeps each query below SQLite's 999-parameter limit, including
+// the scope and revision predicates. A nil batch requests the entire scope.
+func (m Membership) Batches(yield func([]string) bool) {
+	switch {
+	case len(m.Filter) > 0:
+		for batch := range slices.Chunk(m.Filter, 500) {
+			if !yield(batch) {
+				return
+			}
+		}
+	case m.All:
+		yield(nil)
+	case m.Subject != "":
+		yield([]string{m.Subject})
+	}
 }
 
 // Role retains the declaration order used to explain a grant.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -206,5 +208,115 @@ func TestCanceledDuringLastRead(t *testing.T) {
 				t.Fatalf("canceled during final read: allowed=%v error=%v", g.Allows("read"), err)
 			}
 		})
+	}
+}
+
+// TestBatchedMembershipReads limits each read to the edited subjects. A
+// failed second read must leave the earlier assignments and revision intact.
+func TestBatchedMembershipReads(t *testing.T) {
+	pool, store := roleDatabase(t)
+	ctx := t.Context()
+	changes := []rbac.Change{rbac.Create("reader", "read"), rbac.Create("reviewer", "review")}
+	for i := range 510 {
+		changes = append(changes, rbac.Assign(strconv.Itoa(i), "reader"))
+	}
+	if _, err := store.Apply(ctx, "north", "owner", 0, changes...); err != nil {
+		t.Fatal(err)
+	}
+	var reads []int64
+	reject := errors.New("second assignment read failed")
+	abort := true
+	cfg := orm.Config{Dialect: orm.SQLite}
+	cfg.Hooks.After = func(_ context.Context, _ orm.DB, e orm.Event) error {
+		if e.Table == "authz_subject_roles" && e.Operation == "select" {
+			reads = append(reads, e.Rows)
+			if abort && len(reads) == 2 {
+				return reject
+			}
+		}
+		return nil
+	}
+	editor := New(orm.Open(pool, cfg)).Scope("north").As("owner")
+	var edits []rbac.Change
+	for i := range 501 {
+		edits = append(edits, rbac.Assign(strconv.Itoa(i), "reviewer"))
+	}
+	edits = append(edits, rbac.Remove("0", "reviewer"), rbac.Assign("500", "reviewer"))
+	if err := editor.Apply(ctx, 1, edits...); !errors.Is(err, reject) {
+		t.Fatal("missed failed batch", err)
+	}
+	if !slices.Equal(reads, []int64{500, 1}) {
+		t.Fatalf("assignment rows per query %v", reads)
+	}
+	if got, err := store.Lookup(ctx, "north", "1"); err != nil || got.Revision != 1 || got.Grants.Can("review") {
+		t.Fatal("published partial edit", got, err)
+	}
+	reads, abort = nil, false
+	if err := editor.Apply(ctx, 1, edits...); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reads, []int64{500, 1}) {
+		t.Fatal("unexpected member reads", reads)
+	}
+	view, err := store.Read(ctx, "north")
+	if err != nil || view.Revision() != 2 || len(view.Subjects()) != 510 {
+		t.Fatal(view.Revision(), err)
+	}
+	for i := range 510 {
+		id := strconv.Itoa(i)
+		if !view.Allows(id, "read") || view.Allows(id, "review") != (i > 0 && i <= 500) {
+			t.Fatalf("incorrect membership for %d", i)
+		}
+	}
+}
+
+// TestLookupRevision checks that a warm ORM lookup rereads the primary
+// and sees a role edit committed independently by another store.
+func TestLookupRevision(t *testing.T) {
+	pool, writer := roleDatabase(t)
+	if err := seedInheritance(t, writer); err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	cfg := orm.Config{Dialect: orm.SQLite}
+	cfg.Hooks.Observe = func(e orm.Event, _ time.Duration, _ error) { tables = append(tables, e.Table) }
+	reader, err := Open(pool, cfg, "authz_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if g, err := reader.Grants(ctx, "north", "alice"); err != nil || !g.Can("read") {
+		t.Fatal("initial grant", err)
+	}
+	tables = nil
+	m, err := reader.Lookup(ctx, "north", "alice")
+	if err != nil || m.Revision != 1 || !m.Grants.Can("read") || !slices.Equal(m.Roles, []authz.Role{"writer"}) {
+		t.Fatal(m, err)
+	}
+	if !slices.Equal(tables, []string{"authz_revisions", "authz_subject_roles"}) {
+		t.Fatal("warm lookup", tables)
+	}
+	if missing, err := reader.Lookup(ctx, "north", "unassigned"); err != nil || missing.Revision != 1 || missing.Roles != nil || missing.Grants.Can("read") {
+		t.Fatal("expected an unassigned subject at the current revision", missing, err)
+	}
+	keys, _, ok := m.Direct("reader")
+	if !ok || !slices.Equal(keys, []authz.Permission{"read"}) {
+		t.Fatal("missing definition", keys)
+	}
+	if err := writer.Scope("north").As("owner").Revoke(ctx, "reader", "read"); err != nil {
+		t.Fatal(err)
+	}
+	m, err = reader.Lookup(ctx, "north", "alice")
+	if err != nil || m.Revision != 2 || m.Grants.Can("read") {
+		t.Fatal("stale grant", m, err)
+	}
+	if keys, _, ok = m.Direct("reader"); !ok || len(keys) != 0 {
+		t.Fatal("stale definition", keys)
+	}
+	if err := pool.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reader.Lookup(ctx, "north", "alice"); err == nil || got.Revision != 0 || len(got.Roles) != 0 {
+		t.Fatal("failed primary read exposed a member", got, err)
 	}
 }

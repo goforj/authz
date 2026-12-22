@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
 	"github.com/goforj/authz/rbac"
 	"github.com/goforj/authz/rbac/ormrbac"
@@ -33,10 +34,17 @@ type queryMeter struct {
 	rows        atomic.Int64
 }
 
+// reset separates measurement phases after all earlier workers have returned.
+func (m *queryMeter) reset() {
+	m.Store(0)
+	m.memberships.Store(0)
+	m.rows.Store(0)
+}
+
 // TraceQueryStart counts actual PostgreSQL calls from both adapters.
 func (m *queryMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	m.Add(1)
-	if ctx.Value(readerKey{}) != nil && strings.Contains(data.SQL, "authz_subject_roles") {
+	if ctx.Value(readerKey{}) != nil && strings.Contains(data.SQL, "authz_subject_roles") && strings.HasPrefix(data.SQL, "SELECT ") {
 		m.memberships.Add(1)
 		return context.WithValue(ctx, membershipKey{}, true)
 	}
@@ -152,15 +160,19 @@ func TestScale(t *testing.T) {
 					measureResidency(t, native, meter, size.users, size.tenants, mode)
 				})
 			}
-			var edits int
+			expectedHistory := size.tenants
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					if tc.mixed {
-						edits += load.edits
+						expectedHistory += 2 * load.edits
 					}
 					measureScale(t, meter, tc, size.users, size.tenants, load)
 				})
 			}
+			t.Run("batch-edit", func(t *testing.T) {
+				checkBatchReads(t, meter, raw, native, size.tenants)
+				expectedHistory += 2
+			})
 			var active, history int
 			if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM authz_subject_roles WHERE end_revision IS NULL").Scan(&active); err != nil {
 				t.Fatal(err)
@@ -168,10 +180,56 @@ func TestScale(t *testing.T) {
 			if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM authz_audit_log").Scan(&history); err != nil {
 				t.Fatal(err)
 			}
-			if active != size.users || history != size.tenants+2*edits {
+			if active != size.users || history != expectedHistory {
 				t.Fatalf("unexpected persisted edits: %d active assignments, %d audit records", active, history)
 			}
 		})
+	}
+}
+
+// checkBatchReads changes two users in the same workspace, then restores
+// them through the other adapter. Count rows separately from write statements.
+func checkBatchReads(t *testing.T, meter *queryMeter, raw, native *rbac.Store, tenants int) {
+	t.Helper()
+	ctx := t.Context()
+	traced := context.WithValue(ctx, readerKey{}, true)
+	second := strconv.Itoa(tenants)
+	for _, tc := range []struct {
+		name           string
+		writer, reader *rbac.Store
+		restore        bool
+	}{
+		{"sql", raw, native, false},
+		{"orm", native, raw, true},
+	} {
+		member, err := tc.writer.Lookup(ctx, "0", "0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes := []rbac.Change{rbac.Create("editor", "edit")}
+		var from, to authz.Role = "reader", "editor"
+		if tc.restore {
+			changes = nil
+			from, to = to, from
+		}
+		for _, id := range []string{"0", second} {
+			changes = append(changes, rbac.Remove(id, from), rbac.Assign(id, to))
+		}
+		meter.reset()
+		if err := tc.writer.Scope("0").As("owner").Apply(traced, member.Revision, changes...); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("adapter=%s assignment_queries=%d assignment_rows=%d", tc.name, meter.memberships.Load(), meter.rows.Load())
+		if meter.memberships.Load() != 1 || meter.rows.Load() != 2 {
+			t.Fatal("expected one assignment query returning two rows")
+		}
+		for _, id := range []string{"0", second, strconv.Itoa(2 * tenants)} {
+			m, err := tc.reader.Lookup(ctx, "0", id)
+			wantRead := tc.restore || id != "0" && id != second
+			if err != nil || m.Revision != member.Revision+1 || m.Grants.Can("read") != wantRead || m.Grants.Can("edit") == wantRead {
+				t.Fatalf("wrong grants for %s after %s edit: %v", id, tc.name, err)
+			}
+		}
 	}
 }
 
@@ -250,9 +308,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	meter.Store(0)
-	meter.memberships.Store(0)
-	meter.rows.Store(0)
+	meter.reset()
 	var workers sync.WaitGroup
 	var completed, writes atomic.Int64
 	var longest time.Duration
@@ -376,9 +432,7 @@ func measureResidency(t *testing.T, source *rbac.Store, meter *queryMeter, users
 	runtime.GC()
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	meter.Store(0)
-	meter.memberships.Store(0)
-	meter.rows.Store(0)
+	meter.reset()
 	start := time.Now()
 	s, err := rbac.NewCached(ctx, source, cfg)
 	if err != nil {

@@ -3,7 +3,7 @@ module github.com/goforj/authz/rbac/ormrbac
 go 1.27.0
 
 require (
-	github.com/goforj/authz v0.2.1-0.20261222052325-745049d33fc2
+	github.com/goforj/authz v0.2.1-0.20261222061207-a7ac70be05fc
 	github.com/mattn/go-sqlite3 v1.14.53
 	goforj.dev/orm v0.4.1
 )

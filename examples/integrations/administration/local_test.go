@@ -123,6 +123,27 @@ func localContract(t *testing.T, db *sql.DB, dialect rbac.Dialect, adapter strin
 			check(s, want, true, false, outcome == nil)
 		}
 	}
+	// A role transfer changes two active users in one revision. Keep the
+	// third user untouched, including in preloaded scopes.
+	must(editor.Assign(ctx, "c", "staff"))
+	must(editor.Apply(ctx, 7, rbac.Remove("a", "staff"), rbac.Assign("b", "staff"), rbac.Remove("b", "reader")))
+	for _, s := range []*rbac.Store{writer, worker, open(false), raw} {
+		for _, id := range []string{"a", "b", "c"} {
+			member, err := s.Lookup(ctx, scope, id)
+			must(err)
+			if member.Revision != 8 || len(member.Roles) != 1 || member.Grants.Can("write") != (id != "a") {
+				t.Fatalf("role transfer left %s with %+v", id, member)
+			}
+		}
+	}
+	if err := editor.Apply(ctx, 8, rbac.Remove("b", "staff"), rbac.Delete("staff")); !errors.Is(err, rbac.ErrInUse) {
+		t.Fatal("deletion missed an assignment outside the batch", err)
+	}
+	prior, err := raw.At(ctx, scope, 7)
+	must(err)
+	if !prior.Allows("a", "write") || prior.Allows("b", "write") || !prior.Allows("c", "write") {
+		t.Fatal("role transfer changed earlier decisions")
+	}
 	before, err := raw.At(ctx, scope, 2)
 	must(err)
 	if !before.Allows("a", "write") || !before.Allows("b", "read") {
@@ -210,5 +231,41 @@ func TestMembershipRecovery(t *testing.T) {
 	}
 	if cacheStore.writes != 3 {
 		t.Fatal("expected initial, committed and recovery writes", cacheStore.writes)
+	}
+}
+
+// TestMembershipBatchPublication updates each warm entry once, even when
+// several changes in the same edit refer to that member.
+func TestMembershipBatchPublication(t *testing.T) {
+	ctx := t.Context()
+	observed := &recordingStore{Store: cache.NewMemoryStore(ctx)}
+	s, err := rbac.NewCached(ctx, rbac.NewMemory(), rbac.CacheConfig{Store: observed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor := s.Scope("north").As("owner")
+	if err := editor.Apply(ctx, 0, rbac.Create("reader", "read"), rbac.Create("editor", "edit"),
+		rbac.Assign("a", "reader"), rbac.Assign("b", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if g, err := s.Grants(ctx, "north", id); err != nil || !g.Can("read") {
+			t.Fatal(id, err)
+		}
+	}
+	if err := editor.Apply(ctx, 1, rbac.Remove("a", "reader"), rbac.Remove("b", "reader"),
+		rbac.Assign("a", "editor"), rbac.Assign("b", "editor"), rbac.Assign("c", "editor")); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if g, err := s.Grants(ctx, "north", id); err != nil || g.Can("read") || !g.Can("edit") {
+			t.Fatal(id, err)
+		}
+	}
+	if observed.writes != 4 {
+		t.Fatalf("expected two fills and two updates, got %d writes", observed.writes)
+	}
+	if g, err := s.Grants(ctx, "north", "c"); err != nil || !g.Can("edit") || observed.writes != 5 {
+		t.Fatal("cold member was not loaded on demand", observed.writes, err)
 	}
 }

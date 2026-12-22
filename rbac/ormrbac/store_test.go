@@ -165,6 +165,9 @@ func TestRequestVisibility(t *testing.T) {
 			if g, err := store.Grants(limited, "north", "alice"); !errors.Is(err, tc.want) || g.Can("read") {
 				t.Error("reused a graph across request policies", err)
 			}
+			if m, err := store.Lookup(limited, "north", "alice"); !errors.Is(err, tc.want) || m.Grants.Can("read") {
+				t.Error("member lookup bypassed the request policy", err)
+			}
 			if _, err := store.WithCache(nil, "test", time.Minute); err != rbac.ErrInvalid {
 				t.Error("accepted shared grants", err)
 			}

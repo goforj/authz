@@ -132,12 +132,13 @@ func (b *backend) Load(ctx context.Context, scope string, n uint64, m driver.Mem
 		role.Parents = append(role.Parents, authz.Role(p.ParentKey))
 		rec.Roles[k] = role
 	}
-	if m.All || m.Subject != "" {
-		q := visible(b.db.Query[records.Assignment]().Bound.Query, scope, rev)
-		if !m.All {
-			q = q.Where("subject_key = ?", m.Subject)
+	for batch := range m.Batches {
+		a := records.Assignments()
+		q := b.db.Query[records.Assignment]().Filter(a.ScopeKey.Eq(scope), a.Revision.Lte(rev), a.EndRevision.IsNull().Or(a.EndRevision.Gt(rev)))
+		if len(batch) > 0 {
+			q = q.Filter(a.SubjectKey.In(batch...))
 		}
-		rows, err := q.OrderBy("subject_key").OrderBy("position_index").All(ctx)
+		rows, err := q.Sort(a.SubjectKey.Asc(), a.PositionIndex.Asc()).All(ctx)
 		if err != nil {
 			return 0, empty, err
 		}

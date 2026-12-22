@@ -32,13 +32,13 @@ import (
 )
 
 // ErrNotFound indicates that the requested historical revision does not exist.
-var ErrNotFound = errors.New("authzadmin: revision not found")
+var ErrNotFound = errors.New("rbac: revision not found")
 
 // ErrInvalid identifies malformed input or an invalid stored record.
-var ErrInvalid = errors.New("authzadmin: invalid revision or change")
+var ErrInvalid = errors.New("rbac: invalid revision or change")
 
 // ErrInUse prevents deletion of roles referenced by members or child roles.
-var ErrInUse = errors.New("authzadmin: role still in use")
+var ErrInUse = errors.New("rbac: role still in use")
 
 const maxBytes = 4 << 20
 

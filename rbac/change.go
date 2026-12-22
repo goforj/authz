@@ -18,7 +18,7 @@ func Create(name authz.Role, keys ...authz.Permission) Change {
 	owned := slices.Clone(keys)
 	return Change{apply: func(rec record) error {
 		if _, exists := rec.Roles[name]; exists {
-			return errors.New("authzadmin: role already exists")
+			return errors.New("rbac: role already exists")
 		}
 		rec.Roles[name] = role{Grants: merge(nil, owned, true)}
 		return nil

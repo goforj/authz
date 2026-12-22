@@ -405,7 +405,7 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 Use [rbac](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
 
-Version `v0.2.0` includes `authzadmin`. The new `rbac` package is available at this development revision for Go 1.24 and later.
+Install the development revision with Go 1.24 or later. If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade.
 
 ```sh
 go get github.com/goforj/authz/rbac@63f772a09649
@@ -515,7 +515,7 @@ The [multi-tenant example](examples/saas/main.go) revokes Alice's access in one 
 
 ### NewSQL · Migrate · CachedGrants
 
-For GoForj ORM, use [ormrbac](rbac/ormrbac/README.md) with a database pool or an existing transaction. The original `authzadmin` import remains available. Both packages use the same records. See [lookup costs and limits](docs/scale.md) before choosing a cache.
+For GoForj ORM, use [ormrbac](rbac/ormrbac/README.md) with a database pool or an existing transaction. The SQL and ORM stores use the same tables and revision history. See [lookup costs and limits](docs/scale.md) before choosing a cache.
 
 Pass an existing database pool to `rbac.NewSQL` with `rbac.SQLite`, `rbac.MySQL` or `rbac.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
 

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
 	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"github.com/goforj/authz/rbac"
@@ -26,22 +25,22 @@ func BenchmarkGrants(b *testing.B) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+	store, err := rbac.NewSQL(db, rbac.SQLite)
 	if err != nil {
 		b.Fatal(err)
 	}
 	if err = store.Migrate(ctx); err != nil {
 		b.Fatal(err)
 	}
-	changes := []authzadmin.Change{authzadmin.Create("viewer", "read")}
+	changes := []rbac.Change{rbac.Create("viewer", "read")}
 	for i := range 1000 {
-		changes = append(changes, authzadmin.Assign(fmt.Sprint(i), "viewer"))
+		changes = append(changes, rbac.Assign(fmt.Sprint(i), "viewer"))
 	}
 	view, err := store.Apply(ctx, "bench", "setup", 0, changes...)
 	if err != nil {
 		b.Fatal(err)
 	}
-	memory := authzadmin.NewMemory()
+	memory := rbac.NewMemory()
 	if _, err := memory.Apply(ctx, "bench", "setup", 0, changes...); err != nil {
 		b.Fatal(err)
 	}
@@ -49,7 +48,7 @@ func BenchmarkGrants(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	for name, source := range map[string]*authzadmin.Store{"orm": native, "memory": memory} {
+	for name, source := range map[string]*rbac.Store{"orm": native, "memory": memory} {
 		for _, cached := range []bool{false, true} {
 			roles := source
 			label := name
@@ -145,16 +144,16 @@ func BenchmarkRoleEdit(b *testing.B) {
 			}
 			defer db.Close()
 			db.SetMaxOpenConns(1)
-			store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+			store, err := rbac.NewSQL(db, rbac.SQLite)
 			if err != nil {
 				b.Fatal(err)
 			}
 			if err = store.Migrate(ctx); err != nil {
 				b.Fatal(err)
 			}
-			changes := []authzadmin.Change{authzadmin.Create("viewer", "read")}
+			changes := []rbac.Change{rbac.Create("viewer", "read")}
 			for i := range size {
-				changes = append(changes, authzadmin.Assign(fmt.Sprint(i), "viewer"))
+				changes = append(changes, rbac.Assign(fmt.Sprint(i), "viewer"))
 			}
 			if _, err = store.Apply(ctx, "bench", "setup", 0, changes...); err != nil {
 				b.Fatal(err)

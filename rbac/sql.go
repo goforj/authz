@@ -53,7 +53,7 @@ func NewSQLWithPrefix(db *sql.DB, dialect Dialect, prefix string) (*Store, error
 	case Postgres:
 		d.key, d.blob = `TEXT COLLATE "C"`, "BYTEA"
 	default:
-		return nil, errors.New("authzadmin: unsupported dialect")
+		return nil, errors.New("rbac: unsupported dialect")
 	}
 	return newStore(d), nil
 }
@@ -236,7 +236,7 @@ func execOne(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
 		return err
 	}
 	if n != 1 {
-		return fmt.Errorf("authzadmin: expected one affected row, got %d", n)
+		return fmt.Errorf("rbac: expected one affected row, got %d", n)
 	}
 	return nil
 }

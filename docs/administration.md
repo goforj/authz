@@ -4,7 +4,11 @@ Use [rbac](../rbac) for scopes whose roles or assignments change at runtime. A s
 
 ## Move from authzadmin
 
-Change imports from `github.com/goforj/authz/authzadmin` to `github.com/goforj/authz/rbac` when convenient. The old package aliases the same stores, views and changes. The SQL schema, revision numbers and history stay in place. Use the same dialect and prefix when switching to [ormrbac](../rbac/ormrbac). Follow the snapshot upgrade below only for installations still using the older snapshot format.
+The `authzadmin` package has been removed. Replace `github.com/goforj/authz/authzadmin` with `github.com/goforj/authz/rbac` and change each `authzadmin.` qualifier to `rbac.`. For example, `authzadmin.NewSQL(db, authzadmin.Postgres)` becomes `rbac.NewSQL(db, rbac.Postgres)`. Run `go test ./...` to find any remaining references.
+
+The `authzadmin:` error prefix changed to `rbac:`. Use `errors.Is(err, rbac.ErrNotFound)` to check for a missing revision without depending on the message.
+
+Keep the same database dialect and table prefix. The package rename requires no database migration. Existing assignments, revision numbers and audit history stay in place. Follow the [snapshot upgrade](#upgrading-snapshot-storage) only if you still use the older snapshot format.
 
 ## Single edits and batches
 

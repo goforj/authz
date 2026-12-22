@@ -18,7 +18,7 @@ go test -run '^$' -bench '^BenchmarkLookup$/^keys=8$/^stride=2$/^roles=1$/^devic
 
 The [workload](../examples/integrations/administration/scale_test.go) creates a private schema with one role assignment per subject and drops it on exit. The long run uses 65,536 requests and 128 workers per case. The two sweeps each visit one million distinct users. For a shorter run, use `AUTHZ_SCALE=1` for 4,096 requests and 32 workers per case without the sweeps. Both runs cap the pool at 32 connections.
 
-These measurements used Go 1.27 on an Apple M4 Max, macOS arm64, PostgreSQL 16 in Docker, GoForj ORM v0.4.1 and GoForj Cache v0.10.2 with its memory driver. The user counts describe the stored population. Latency covers the grants lookup. Throughput includes the permission checks. Neither includes HTTP or sign-in.
+The PostgreSQL tables report the [baseline run](https://github.com/goforj/authz/blob/4284e8736323b09286d9f9360325a6d70c227312/docs/scale.md) with Go 1.27 on an Apple M4 Max, macOS arm64, PostgreSQL 16 in Docker, GoForj ORM v0.4.1 and GoForj Cache v0.10.2 with its memory driver. The user counts describe the stored population. Latency covers the grants lookup. Throughput includes the permission checks. Neither includes HTTP or sign-in.
 
 ## Loading 64 active members
 
@@ -119,9 +119,30 @@ Hits count reader lookups that avoided membership SQL, including concurrent call
 
 ## Editing two members
 
+Use `store.Scope(scope).As(actor).Apply(ctx, revision, changes...)` to change several assignments in one revision. SQL and ORM load up to 500 distinct member IDs per assignment query. A member can have several roles, so a query can return more rows than IDs.
+
 The `batch-edit` check changes the roles of two existing members through SQL and restores both through ORM. Each adapter must read exactly two rows in one assignment query, even in a scope of one million members. The other adapter verifies both decisions and checks that a third member kept their original permission. The workload counts audit revisions after both edits.
 
 To run just this check against the disposable PostgreSQL database, use `AUTHZ_SCALE=1 go -C examples/integrations test -run '^TestScale$/^1000000-users-1-tenants$/^batch-edit$' -v -count=1 ./administration`. Look for `assignment_queries=1 assignment_rows=2` for both adapters.
+
+### SQLite role transfers
+
+[`BenchmarkBatchEdit`](../examples/integrations/administration/benchmark_test.go) transfers the same role back and forth between two members. The [earlier editor](https://github.com/goforj/authz/blob/0ffa607af3b9e4b5a330c939006976f3fd8c7dcc/rbac/scope.go) loaded every assignment when the batch named two members. The [updated editor](https://github.com/goforj/authz/blob/62d023024b088521d5e38401aa4ec9766189d00c/rbac/scope.go) reads just those two memberships.
+
+| Adapter | Members | Earlier time | Updated time | Earlier bytes per edit | Updated bytes per edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQL | 1,000 | 1.01 ms | 94 µs | 852,029 | 21,944 |
+| SQL | 10,000 | 10.05 ms | 96 µs | 6,987,572 | 22,132 |
+| ORM | 1,000 | 1.24 ms | 129 µs | 1,030,640 | 38,904 |
+| ORM | 10,000 | 12.04 ms | 162 µs | 10,249,718 | 39,020 |
+
+These are medians from five runs on the same M4 Max using Go 1.27 and in-memory SQLite. Each run used 20 transfers to keep the revision histories comparable. The same benchmark ran on both revisions in alternating order. To measure the current checkout, run the following from the repository root.
+
+```sh
+go -C examples/integrations test -run '^$' -bench '^BenchmarkBatchEdit$' -benchmem -benchtime=20x -count=5 ./administration
+```
+
+Small workspaces saw little change in elapsed time. With ten members and 400 transfers per run, the ORM median across 12 runs went from 166 µs to 170 µs. Allocations fell from 745 to 675 per edit.
 
 ## Budgets and limits
 

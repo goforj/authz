@@ -147,7 +147,7 @@ Use [rbac](docs/administration.md) when each organization manages its own roles.
 Install the development revision with Go 1.24 or later. If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade.
 
 ```sh
-go get github.com/goforj/authz/rbac@63f772a09649
+go get github.com/goforj/authz/rbac@745049d33fc2
 ```
 
 Import `github.com/goforj/authz/rbac`. The [complete example](examples/scoped/main.go) runs in memory. To keep edits across restarts, open a [SQL or ORM store](#newsql--migrate--cachedgrants) instead of calling `rbac.NewMemory`.

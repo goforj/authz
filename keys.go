@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Resource groups permissions under a single application-defined name.
@@ -14,7 +16,7 @@ type Resource string
 // Invalid components or a key longer than 256 bytes yield the empty permission,
 // which cannot be registered or granted. Use Permission directly for other formats.
 func (r Resource) Permission(action string) Permission {
-	if !validKey(string(r)) || !validKey(action) || strings.Contains(string(r), ".") || strings.Contains(action, ".") || len(r)+1+len(action) > 256 {
+	if !identifier.Valid(string(r)) || !identifier.Valid(action) || strings.Contains(string(r), ".") || strings.Contains(action, ".") || len(r)+1+len(action) > identifier.MaxBytes {
 		return ""
 	}
 	return Permission(string(r) + "." + action)

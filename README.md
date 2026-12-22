@@ -14,7 +14,7 @@
 
 Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library and requires Go 1.24 or newer.
 
-Install authz in your Go module. To try it in an empty directory, run `go mod init example.com/permissions` first.
+For static permissions, install the tagged release. In an empty directory, run `go mod init example.com/permissions` first. For editable roles, use the [RBAC preview](#role-administration).
 
 ```sh
 go get github.com/goforj/authz
@@ -71,6 +71,7 @@ The following snippets return errors to the caller. See the [runnable examples](
 | Check ownership or tenant boundaries on a record | [Typed policies](#bind--can--require--refused) |
 | Protect an HTTP handler after authentication | [HTTP middleware](#authzhttprequire) |
 | Let organizations edit roles and membership | [Role administration](#role-administration) |
+| Cache active members or preload a small organization | [NewCached and Lookup](#newcached--lookup) |
 | Persist changes or share reads across processes | [SQL and cached grants](#newsql--migrate--cachedgrants) |
 
 ## API index
@@ -82,6 +83,7 @@ The following snippets return errors to the caller. See the [runnable examples](
 | Effective permissions | [New, Grants, Permissions, Allows, Require](#new--grants--permissions--allows--require) |
 | Diagnostics | [Explain](#explain) |
 | Administration | [Scope, As, CreateRole, Assign](#scope--as--createrole--assign) · [NewMemory, Apply, At](#newmemory--apply--at) · [NewSQL, Migrate, WithCache, Grants](#newsql--migrate--cachedgrants) |
+| Cached memberships | [NewCached, Lookup](#newcached--lookup) |
 | Access reports | [RoleNames, Permissions, SubjectsWithRole, SubjectsWithPermission](#rolenames--permissions--subjectswithrole--subjectswithpermission) |
 | Composition | [NewRoles, All, Any, Not](#newroles--all--any--not) · [Deny](#deny) · [CanMany](#canmany) |
 | Live edits | [Snapshot, Catalog, Revision, Replace](#snapshot--catalog--revision--replace) · [ReplaceRoles](#replaceroles) |
@@ -401,34 +403,47 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 ## Role administration
 
-Use [authzadmin](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
+Use [rbac](docs/administration.md) when each organization manages its own roles. Use `store.Scope(scope).As(actor).Apply` to change several members in one revision. Use `store.Apply` when you need the full updated view. SQL stores write only changed relationships and keep revision history.
+
+Install the development revision with Go 1.24 or later. If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade.
+
+```sh
+go get github.com/goforj/authz/rbac@a7ac70be05fc
+```
+
+Import `github.com/goforj/authz/rbac`. The [complete example](examples/scoped/main.go) runs in memory. To keep edits across restarts, open a [SQL or ORM store](#newsql--migrate--cachedgrants) instead of calling `rbac.NewMemory`.
 
 ### Scope · As · CreateRole · Assign
 
 A provisioning job can make one change at a time. Each call commits independently. `As` records the actor. Your application checks their authority.
 
 ```go
+const workspace = "north"
 const (
 	editor  authz.Role       = "editor"
 	publish authz.Permission = "article:publish"
 )
 ctx := context.Background()
-store := authzadmin.NewMemory()
-north := store.Scope("north")
-roles := north.As("provisioner")
+store := rbac.NewMemory()
+roles := store.Scope(workspace).As("provisioner")
 if err := roles.CreateRole(ctx, editor, publish); err != nil {
 	return err
 }
 if err := roles.Assign(ctx, "alice", editor); err != nil {
 	return err
 }
-view, err := north.Read(ctx)
+grants, err := store.Grants(ctx, workspace, "alice")
 if err != nil {
 	return err
 }
-fmt.Println("Can publish:", view.Allows("alice", publish))
-// Can publish: true
+if err := grants.Require(publish); err != nil {
+	return err
+}
+fmt.Println("Alice can publish in", workspace)
+// Alice can publish in north
 ```
+
+`store.Grants` resolves one subject. Use `grants.Require(publish)` to stop a service on denial and `grants.Can(publish)` to decide whether to show the action. Reserve `Read` for administration that needs the entire membership list.
 
 For edits that depend on the actor's current permissions, pass the revision you authorized to `Apply` instead.
 
@@ -443,18 +458,18 @@ const (
 	read   authz.Permission = "device:read"
 )
 ctx := context.Background()
-store := authzadmin.NewMemory()
+store := rbac.NewMemory()
 first, err := store.Apply(ctx, "north", "setup", 0,
-	authzadmin.Create(viewer, read),
-	authzadmin.Create(editor),
-	authzadmin.Inherit(editor, viewer),
-	authzadmin.Assign("alice", editor),
+	rbac.Create(viewer, read),
+	rbac.Create(editor),
+	rbac.Inherit(editor, viewer),
+	rbac.Assign("alice", editor),
 )
 if err != nil {
 	return err
 }
 current, err := store.Apply(ctx, "north", "pat", first.Revision(),
-	authzadmin.Revoke(viewer, read),
+	rbac.Revoke(viewer, read),
 )
 if err != nil {
 	return err
@@ -500,13 +515,95 @@ The [multi-tenant example](examples/saas/main.go) revokes Alice's access in one 
 
 ### NewSQL · Migrate · CachedGrants
 
-Pass an existing database pool to `authzadmin.NewSQL` with `authzadmin.SQLite`, `authzadmin.MySQL` or `authzadmin.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
+For GoForj ORM, use [ormrbac](rbac/ormrbac/README.md) with a database pool or an existing transaction. The SQL and ORM stores use the same tables and revision history. See [lookup costs and limits](docs/scale.md) before choosing a cache.
 
-If you use v0.1.0, pass an existing directory to `store.CachedGrants(ctx, directory, scope, subject)` for each cached lookup. The following example uses `WithCache`, added after v0.1.0.
+Pass an existing database pool to `rbac.NewSQL` with `rbac.SQLite`, `rbac.MySQL` or `rbac.Postgres`. Run `Migrate` during setup. Existing installations should follow the [upgrade steps](docs/administration.md#upgrading-snapshot-storage) before starting new writers.
 
-#### WithCache · Grants
+### NewCached · Lookup
 
-Call `store.Grants(ctx, scope, subject)` for one member. To cache those reads, call `WithCache` once at startup and use the returned store. The [SQLite example](examples/integrations/persistence/main.go) assigns Alice a role in a new database and checks her access with a process-local cache.
+Wrap your SQL or ORM store once at startup and use the returned store for both reads and edits. Every loading mode commits edits to the database before updating the cache. After a restart, the store rebuilds its cache from the database.
+
+By default, `rbac.NewCached` loads an organization's roles on first use and caches each member's assignments on demand. Supply `Store: cache.NewMemoryStore(ctx)` from `goforj.dev/cache` to keep those entries in memory.
+
+Each lookup checks the revision on the primary database. Concurrent requests for the same organization can share a query that starts after they arrive. If another server revokes access, the next lookup sees the change without waiting for cache expiry.
+
+For the [ORM example](examples/integrations/loading/main.go), use Go 1.27 or later. The adapter selects the matching parent module. Install the adapter and GoForj Cache together.
+
+```sh
+go get github.com/goforj/authz/rbac/ormrbac@62d023024b08 goforj.dev/cache@v0.10.2
+```
+
+The example creates a temporary SQLite file and deletes it on exit. To run it, enable cgo, install a C compiler and add the SQLite driver.
+
+```sh
+go get github.com/mattn/go-sqlite3@v1.14.53
+```
+
+Here `db` is the SQLite connection pool. The cached store writes Alice's assignment through the [ORM store](rbac/ormrbac/README.md#open-a-store). A second writer transfers the role to Bob in one revision through `source`. The scoped editor reads only Alice's and Bob's assignments. The next checks through `roles` show the change for both members.
+
+```go
+source, err := ormrbac.Open(db, orm.Config{Dialect: orm.SQLite}, "authz_")
+if err != nil {
+	return err
+}
+if err := source.Migrate(ctx); err != nil {
+	return err
+}
+roles, err := rbac.NewCached(ctx, source, rbac.CacheConfig{
+	Store: cache.NewMemoryStore(ctx),
+})
+if err != nil {
+	return err
+}
+editor := roles.Scope("north").As("provisioner")
+if err := editor.Apply(ctx, 0, rbac.Create("reader", "read"), rbac.Assign("alice", "reader")); err != nil {
+	return err
+}
+alice, err := roles.Lookup(ctx, "north", "alice")
+if err != nil {
+	return err
+}
+fmt.Println("Can Alice read?", alice.Grants.Can("read"))
+// Can Alice read? true
+
+// A second writer transfers the role without touching this process's cache.
+writer := source.Scope("north").As("operator")
+if err := writer.Apply(ctx, alice.Revision,
+	rbac.Remove("alice", "reader"),
+	rbac.Assign("bob", "reader"),
+); err != nil {
+	return err
+}
+grants, err := roles.Grants(ctx, "north", "alice")
+if err != nil {
+	return err
+}
+fmt.Println("Can Alice still read?", grants.Can("read"))
+// Can Alice still read? false
+
+bob, err := roles.Grants(ctx, "north", "bob")
+if err != nil {
+	return err
+}
+fmt.Println("Can Bob read?", bob.Can("read"))
+// Can Bob read? true
+```
+
+Only set `SingleWriter: true` when every edit goes through the same cached store. That option skips the primary revision check on warm reads. Writes still commit to the database. A separate writer like the one above could revoke access without the cached store seeing the change.
+
+Use `Lookup` for the member's direct roles, effective grants and revision together. Use `Grants` when you only need permission checks. In both cases, resolve again on the next request.
+
+| Choose a loading mode | What it loads |
+| --- | --- |
+| `rbac.PerUser` (default) | One member on first use. Defaults to 65,536 entries total and a 15-minute lifetime. |
+| `rbac.PerScope` | All members of one organization when its first user arrives. |
+| `rbac.OnStartup` | All members of the organizations named in `Scopes` before the constructor returns. |
+
+See [loading modes and writer coordination](docs/administration.md#cache-active-members) for examples. Bulk modes use memory proportional to the selected membership.
+
+### WithCache · Grants
+
+For a shared cache of effective grants, call `WithCache` on the original store and use the returned store. If you already have a directory, pass it to `store.CachedGrants(ctx, directory, scope, subject)`. The [SQLite example](examples/integrations/persistence/main.go) assigns Alice a role in a new database and checks her access with a process-local cache.
 
 ```go
 store, err = store.WithCache(cache.NewMemoryStore(ctx), "demo", time.Minute)
@@ -517,8 +614,8 @@ if err != nil {
 const viewer authz.Role = "viewer"
 const read authz.Permission = "device:read"
 _, err = store.Apply(ctx, "north", "setup", 0,
-	authzadmin.Create(viewer, read),
-	authzadmin.Assign("alice", viewer),
+	rbac.Create(viewer, read),
+	rbac.Assign("alice", viewer),
 )
 if err != nil {
 	return err
@@ -531,7 +628,7 @@ fmt.Println("Can read:", grants.Can(read))
 // Can read: true
 ```
 
-For shared reads, pass `rediscache.New(rediscache.Config{Client: client})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
+For shared reads, pass `rediscache.New(rediscache.Config{Addr: addr})` in place of `cache.NewMemoryStore(ctx)`. Each lookup checks the current SQL revision, so a revocation takes effect on the next lookup even while the old entry is cached. Use a [separate namespace per database and table prefix](docs/administration.md#shared-reads).
 
 ## Memory and Redis
 
@@ -550,9 +647,7 @@ const (
 ctx := context.Background()
 store := cache.NewMemoryStore(ctx)
 if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer client.Close()
-	store = rediscache.New(rediscache.Config{Client: client})
+	store = rediscache.New(rediscache.Config{Addr: addr})
 }
 directory, err := authzcache.New(store, fmt.Sprintf("demo-%d", time.Now().UnixNano()), time.Minute)
 if err != nil {
@@ -662,6 +757,7 @@ Replace `quickstart` with any directory below, including paths such as `integrat
 - [`integrations/casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy.
 - [`integrations/distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis.
 - [`integrations/identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal.
+- [`integrations/loading`](examples/integrations/loading/main.go) transfers a role in one edit and checks both members through GoForj Cache.
 - [`integrations/persistence`](examples/integrations/persistence/main.go) reads revisioned permissions from SQLite through GoForj Cache.
 - [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision.
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation.

@@ -1,4 +1,4 @@
-package authzadmin
+package rbac
 
 import (
 	"maps"

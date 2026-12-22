@@ -9,7 +9,6 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
-	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
 	"goforj.dev/cache/driver/rediscache"
 )
@@ -19,7 +18,7 @@ const (
 	deviceRead authz.Permission = "device:read"
 )
 
-// main reports failures after the example has released its resources.
+// main makes store failures visible to the caller of the example.
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -32,9 +31,7 @@ func run() error {
 	ctx := context.Background()
 	store := cache.NewMemoryStore(ctx)
 	if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-		client := redis.NewClient(&redis.Options{Addr: addr})
-		defer client.Close()
-		store = rediscache.New(rediscache.Config{Client: client})
+		store = rediscache.New(rediscache.Config{Addr: addr})
 	}
 	directory, err := authzcache.New(store, fmt.Sprintf("demo-%d", time.Now().UnixNano()), time.Minute)
 	if err != nil {

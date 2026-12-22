@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 )
 
 const (
@@ -32,7 +32,7 @@ func main() {
 // run uses synthetic sessions in place of a verified sign-in and organization selection.
 func run() error {
 	ctx := context.Background()
-	store := authzadmin.NewMemory()
+	store := rbac.NewMemory()
 	if err := provision(ctx, store); err != nil {
 		return err
 	}
@@ -88,16 +88,16 @@ func run() error {
 }
 
 // provision seeds overlapping identities and role names in two separate organizations.
-func provision(ctx context.Context, store *authzadmin.Store) error {
+func provision(ctx context.Context, store *rbac.Store) error {
 	for _, org := range []string{"north", "south"} {
-		changes := []authzadmin.Change{
-			authzadmin.Create(publisher, publish),
-			authzadmin.Create(lead), authzadmin.Inherit(lead, publisher),
-			authzadmin.Create(manager, manage),
-			authzadmin.Assign("alice", lead),
+		changes := []rbac.Change{
+			rbac.Create(publisher, publish),
+			rbac.Create(lead), rbac.Inherit(lead, publisher),
+			rbac.Create(manager, manage),
+			rbac.Assign("alice", lead),
 		}
 		if org == "north" {
-			changes = append(changes, authzadmin.Assign("pat", manager), authzadmin.Assign("bob", publisher))
+			changes = append(changes, rbac.Assign("pat", manager), rbac.Assign("bob", publisher))
 		}
 		if _, err := store.Apply(ctx, org, "setup", 0, changes...); err != nil {
 			return err

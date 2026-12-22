@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Permission names an operation. Keys are exact and case-sensitive.
@@ -19,7 +18,7 @@ type Permission string
 // Role identifies a group of permissions within one catalog.
 type Role string
 
-const maxKeys = 16384
+const maxKeys = identifier.MaxKeys
 
 // Catalog defines the available permissions and the grants of each role.
 // Do not mutate it during construction or replacement. Readers retain no input slices.
@@ -114,11 +113,6 @@ func (s Snapshot) Allows(roles []Role, p Permission) bool {
 	return false
 }
 
-// validKey rejects ambiguous names before they reach persistence or display.
-func validKey(k string) bool {
-	return len(k) > 0 && len(k) <= 256 && utf8.ValidString(k) && strings.TrimSpace(k) == k && strings.IndexFunc(k, unicode.IsControl) < 0
-}
-
 // compile bounds dense storage before allocating masks. Bit positions never cross revisions.
 func compile(c Catalog, revision uint64) (*Snapshot, error) {
 	if len(c.Permissions) > maxKeys || len(c.Roles) > maxKeys {
@@ -126,7 +120,7 @@ func compile(c Catalog, revision uint64) (*Snapshot, error) {
 	}
 	s := &Snapshot{revision: revision, keys: slices.Clone(c.Permissions), index: make(map[Permission]int, len(c.Permissions)), masks: make(map[Role][]uint64, len(c.Roles))}
 	for i, p := range c.Permissions {
-		if !validKey(string(p)) {
+		if !identifier.Valid(string(p)) {
 			return nil, fmt.Errorf("authz: invalid permission at index %d", i)
 		}
 		if _, exists := s.index[p]; exists {
@@ -135,7 +129,7 @@ func compile(c Catalog, revision uint64) (*Snapshot, error) {
 		s.index[p] = i
 	}
 	for role, grants := range c.Roles {
-		if !validKey(string(role)) {
+		if !identifier.Valid(string(role)) {
 			return nil, errors.New("authz: invalid role")
 		}
 		bits := make([]uint64, (len(c.Permissions)+63)/64)

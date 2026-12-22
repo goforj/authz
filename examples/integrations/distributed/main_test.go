@@ -9,9 +9,8 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
-	"github.com/redis/go-redis/v9"
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
 )
 
 // TestStores checks identical policies with a shared memory store or independent Redis clients.
@@ -20,11 +19,9 @@ func TestStores(t *testing.T) {
 	mem := cache.NewMemoryStore(ctx)
 	checkStore(t, mem, mem)
 	if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-		a := redis.NewClient(&redis.Options{Addr: addr})
-		defer a.Close()
-		b := redis.NewClient(&redis.Options{Addr: addr})
-		defer b.Close()
-		checkStore(t, rediscache.New(rediscache.Config{Client: a}), rediscache.New(rediscache.Config{Client: b}))
+		a, _ := redistest.Open(t, addr)
+		b, _ := redistest.Open(t, addr)
+		checkStore(t, a, b)
 	}
 }
 
@@ -84,9 +81,8 @@ func TestRedisExpiry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	client := redis.NewClient(&redis.Options{Addr: addr})
-	t.Cleanup(func() { client.Close() })
-	directory, err := authzcache.New(rediscache.New(rediscache.Config{Client: client}), fmt.Sprintf("expiry-%d", time.Now().UnixNano()), time.Second)
+	store, disconnect := redistest.Open(t, addr)
+	directory, err := authzcache.New(store, fmt.Sprintf("expiry-%d", time.Now().UnixNano()), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +107,7 @@ func TestRedisExpiry(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if err := client.Close(); err != nil {
+	if err := disconnect(); err != nil {
 		t.Fatal(err)
 	}
 	failed, err := directory.Grants(ctx, "north", "alice", 1)

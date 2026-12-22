@@ -5,13 +5,13 @@ import (
 	"testing"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 )
 
 // TestTenantBoundary exercises direct policy calls independently of report visibility.
 func TestTenantBoundary(t *testing.T) {
 	ctx := context.Background()
-	store := authzadmin.NewMemory()
+	store := rbac.NewMemory()
 	if err := provision(ctx, store); err != nil {
 		t.Fatal(err)
 	}

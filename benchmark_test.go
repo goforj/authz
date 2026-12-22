@@ -108,3 +108,25 @@ func BenchmarkParallel(b *testing.B) {
 	close(stop)
 	<-done
 }
+
+// BenchmarkResolvedGrants separates permission checks from the cost of exporting a list for a UI.
+func BenchmarkResolvedGrants(b *testing.B) {
+	for _, size := range []int{8, 256, 4096} {
+		c, _, roles := fixture(size, 2)
+		a, err := New(c)
+		if err != nil {
+			b.Fatal(err)
+		}
+		s := a.Snapshot()
+		for _, n := range []int{1, 3} {
+			b.Run(fmt.Sprintf("keys=%d/roles=%d", size, n), func(b *testing.B) {
+				for b.Loop() {
+					g := s.Grants(roles[:n]...)
+					if !g.Can("device:0") || g.Can("missing") {
+						b.Fatal("unexpected permission")
+					}
+				}
+			})
+		}
+	}
+}

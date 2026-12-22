@@ -6,15 +6,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
+	"strconv"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/goforj/authz"
+	"github.com/goforj/authz/internal/identifier"
 )
 
 // Store is the subset implemented by GoForj's memory and Redis stores.
@@ -37,23 +36,30 @@ type Directory struct {
 
 // New isolates an application namespace and requires a positive expiry.
 func New(store Store, namespace string, ttl time.Duration) (*Directory, error) {
-	if !valid(namespace) || ttl <= 0 {
+	if !identifier.Valid(namespace) || ttl <= 0 {
 		return nil, errors.New("authzcache: invalid namespace or expiry")
 	}
 	return &Directory{store, namespace, ttl}, nil
 }
 
-// valid prevents lossy JSON encoding and ambiguous scope names.
-func valid(s string) bool {
-	return s != "" && len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
-}
-
 // key uses unambiguous fields and fixed length keys across cache drivers.
 func (d *Directory) key(scope, subject string) (string, error) {
-	if !valid(scope) || !valid(subject) {
+	if !identifier.Valid(scope) || !identifier.Valid(subject) {
 		return "", errors.New("authzcache: invalid scope or subject")
 	}
-	return fmt.Sprintf("authz:v1:%x", sha256.Sum256([]byte(d.namespace+"\x00"+scope+"\x00"+subject))), nil
+	// Keep the original key format without allocating intermediate strings.
+	buf := make([]byte, 0, 3*identifier.MaxBytes+2)
+	buf = append(buf, d.namespace...)
+	buf = append(buf, 0)
+	buf = append(buf, scope...)
+	buf = append(buf, 0)
+	buf = append(buf, subject...)
+	sum := sha256.Sum256(buf)
+	const prefix = "authz:v1:"
+	var key [len(prefix) + 2*sha256.Size]byte
+	copy(key[:], prefix)
+	hex.Encode(key[len(prefix):], sum[:])
+	return string(key[:]), nil
 }
 
 // PutRoles replaces all assignments for this subject in one scope.
@@ -67,11 +73,11 @@ func (d *Directory) PutRoles(ctx context.Context, scope, subject string, roles [
 
 // validRoles bounds decoded membership before it reaches application code.
 func validRoles(roles []authz.Role) bool {
-	if len(roles) > 16384 {
+	if len(roles) > identifier.MaxKeys {
 		return false
 	}
 	for _, r := range roles {
-		if !valid(string(r)) {
+		if !identifier.Valid(string(r)) {
 			return false
 		}
 	}
@@ -132,7 +138,7 @@ func (d *Directory) PutGrants(ctx context.Context, scope, subject string, revisi
 	if revision == 0 {
 		return errRevision
 	}
-	return d.put(ctx, scope, subject, fmt.Sprintf(":grants:%d", revision), grants.Permissions())
+	return d.put(ctx, scope, subject, ":grants:"+strconv.FormatUint(revision, 10), grants.Permissions())
 }
 
 // Grants reads exactly one revision and never falls back to an older entry.
@@ -143,7 +149,7 @@ func (d *Directory) Grants(ctx context.Context, scope, subject string, revision 
 		return authz.Grants{}, errRevision
 	}
 	var keys []authz.Permission
-	if err := d.get(ctx, scope, subject, fmt.Sprintf(":grants:%d", revision), &keys); err != nil {
+	if err := d.get(ctx, scope, subject, ":grants:"+strconv.FormatUint(revision, 10), &keys); err != nil {
 		return authz.Grants{}, err
 	}
 	return authz.NewGrants(keys...)

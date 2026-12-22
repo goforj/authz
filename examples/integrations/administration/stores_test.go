@@ -13,25 +13,26 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
 	"github.com/goforj/authz/authzcache"
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
+	"github.com/goforj/authz/rbac"
+	"github.com/goforj/authz/rbac/ormrbac"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/redis/go-redis/v9"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
+	"goforj.dev/orm"
 )
 
 // TestStores checks independent database pools and a real restart for each SQL dialect.
 func TestStores(t *testing.T) {
-	memory := authzadmin.NewMemory()
-	t.Run("memory", func(t *testing.T) { contract(t, memory, memory, func() *authzadmin.Store { return memory }) })
+	memory := rbac.NewMemory()
+	t.Run("memory", func(t *testing.T) { contract(t, memory, memory, func() *rbac.Store { return memory }) })
 	for _, tc := range []struct {
-		dialect     authzadmin.Dialect
+		dialect     rbac.Dialect
 		driver, dsn string
 	}{
-		{authzadmin.SQLite, "sqlite3", filepath.Join(t.TempDir(), "roles.db") + "?_busy_timeout=5000"},
-		{authzadmin.MySQL, "mysql", os.Getenv("AUTHZ_MYSQL_DSN")},
-		{authzadmin.Postgres, "pgx", os.Getenv("AUTHZ_POSTGRES_DSN")},
+		{rbac.SQLite, "sqlite3", filepath.Join(t.TempDir(), "roles.db") + "?_busy_timeout=5000"},
+		{rbac.MySQL, "mysql", os.Getenv("AUTHZ_MYSQL_DSN")},
+		{rbac.Postgres, "pgx", os.Getenv("AUTHZ_POSTGRES_DSN")},
 	} {
 		t.Run(string(tc.dialect), func(t *testing.T) {
 			if tc.dsn == "" {
@@ -42,14 +43,19 @@ func TestStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			upgrade(t, db, tc.dialect)
-			open := func() *authzadmin.Store {
+			for _, adapter := range []string{"sql", "orm"} {
+				t.Run("upgrade-"+adapter, func(t *testing.T) { upgrade(t, db, tc.dialect, adapter) })
+				for name, mode := range map[string]rbac.LoadMode{"per-user": rbac.PerUser, "per-scope": rbac.PerScope, "startup": rbac.OnStartup} {
+					t.Run(adapter+"-"+name, func(t *testing.T) { localContract(t, db, tc.dialect, adapter, mode) })
+				}
+			}
+			open := func() *rbac.Store {
 				db, err := sql.Open(tc.driver, tc.dsn)
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { db.Close() })
-				store, err := authzadmin.NewSQL(db, tc.dialect)
+				store, err := rbac.NewSQL(db, tc.dialect)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -58,6 +64,22 @@ func TestStores(t *testing.T) {
 			writer, reader := open(), open()
 			contract(t, writer, reader, open)
 			t.Run("history", func(t *testing.T) { compareHistory(t, writer, reader) })
+			native := func() *rbac.Store {
+				pool, err := sql.Open(tc.driver, tc.dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { pool.Close() })
+				store, err := ormrbac.Open(pool, orm.Config{Dialect: orm.Dialect(tc.dialect)}, "authz_")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return store
+			}
+			t.Run("native", func(t *testing.T) { contract(t, native(), native(), native) })
+			t.Run("mixed", func(t *testing.T) { contract(t, writer, native(), open) })
+			t.Run("native-history", func(t *testing.T) { compareHistory(t, native(), reader) })
+			t.Run("sql-history-native-reader", func(t *testing.T) { compareHistory(t, writer, native()) })
 		})
 	}
 }
@@ -77,26 +99,24 @@ func (c *workerCache) Get(ctx context.Context, key string) ([]byte, bool, error)
 }
 
 // contract exercises the same admin operations and audit history for all stores.
-func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.Store) {
+func contract(t *testing.T, a, b *rbac.Store, reopen func() *rbac.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	scope := fmt.Sprintf("North-%d", time.Now().UnixNano())
-	for _, store := range []*authzadmin.Store{a, b} {
+	for _, store := range []*rbac.Store{a, b} {
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	store := cache.NewMemoryStore(ctx)
 	if addr := os.Getenv("AUTHZ_EXAMPLE_REDIS"); addr != "" {
-		client := redis.NewClient(&redis.Options{Addr: addr})
-		defer client.Close()
-		store = rediscache.New(rediscache.Config{Client: client})
+		store, _ = redistest.Open(t, addr)
 	}
 	directory, err := authzcache.New(store, "admin-contract", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, err := a.Apply(ctx, scope, "pat", 0, authzadmin.Create("viewer", "read"), authzadmin.Create("editor", "rename"), authzadmin.Inherit("editor", "viewer"), authzadmin.Assign("alice", "editor"))
+	initial, err := a.Apply(ctx, scope, "pat", 0, rbac.Create("viewer", "read"), rbac.Create("editor", "rename"), rbac.Inherit("editor", "viewer"), rbac.Assign("alice", "editor"))
 	if err != nil || !initial.Allows("alice", "read") {
 		t.Fatal(err)
 	}
@@ -117,8 +137,8 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 			t.Fatal("shared SQL entry", err)
 		}
 	} else {
-		restarted := authzadmin.NewMemory()
-		if _, err := restarted.Apply(ctx, scope, "setup", 0, authzadmin.Create("viewer")); err != nil {
+		restarted := rbac.NewMemory()
+		if _, err := restarted.Apply(ctx, scope, "setup", 0, rbac.Create("viewer")); err != nil {
 			t.Fatal(err)
 		}
 		g, err := restarted.CachedGrants(ctx, directory, scope, "alice")
@@ -130,7 +150,7 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	if err != nil || other.Revision() != 0 {
 		t.Fatal("scope collision", err)
 	}
-	if _, err := b.Apply(ctx, scope, "pat", 1, authzadmin.Remove("alice", "editor"), authzadmin.Assign("alice", "missing")); !errors.Is(err, authz.ErrUnknownRole) {
+	if _, err := b.Apply(ctx, scope, "pat", 1, rbac.Remove("alice", "editor"), rbac.Assign("alice", "missing")); !errors.Is(err, authz.ErrUnknownRole) {
 		t.Fatal(err)
 	}
 	view, err := b.Read(ctx, scope)
@@ -145,9 +165,9 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 		t.Fatal("cached access during outage", err)
 	}
 	results := make(chan error, 2)
-	for _, store := range []*authzadmin.Store{a, b} {
+	for _, store := range []*rbac.Store{a, b} {
 		go func() {
-			_, err := store.Apply(ctx, scope, "kim", 1, authzadmin.Revoke("viewer", "read"))
+			_, err := store.Apply(ctx, scope, "kim", 1, rbac.Revoke("viewer", "read"))
 			results <- err
 		}()
 	}
@@ -163,7 +183,7 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 		t.Fatal(err)
 	}
 	link.failure = nil
-	for _, reader := range []*authzadmin.Store{worker, fresh, worker} {
+	for _, reader := range []*rbac.Store{worker, fresh, worker} {
 		g, err := reader.Grants(ctx, scope, "alice")
 		if err != nil || g.Can("read") || !g.Can("rename") {
 			t.Fatal("stale grant", err)
@@ -195,10 +215,10 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	if _, err := current.SubjectsWithPermission("read"); !errors.Is(err, authz.ErrUnknownPermission) {
 		t.Fatal("revoked report", err)
 	}
-	if _, err := fresh.At(ctx, scope, 3); err != authzadmin.ErrNotFound {
+	if _, err := fresh.At(ctx, scope, 3); err != rbac.ErrNotFound {
 		t.Fatal(err)
 	}
-	if _, err := a.Apply(ctx, scope, "pat", 2, authzadmin.Grant("viewer", "read")); err != nil {
+	if _, err := a.Apply(ctx, scope, "pat", 2, rbac.Grant("viewer", "read")); err != nil {
 		t.Fatal(err)
 	}
 	if g, err := worker.Grants(ctx, scope, "alice"); err != nil || !g.Can("read") || !g.Can("rename") {
@@ -206,30 +226,43 @@ func contract(t *testing.T, a, b *authzadmin.Store, reopen func() *authzadmin.St
 	}
 }
 
+// openAdapter uses the same prefix and pool for the SQL and ORM contracts.
+func openAdapter(db *sql.DB, dialect rbac.Dialect, prefix, adapter string) (*rbac.Store, error) {
+	if adapter == "orm" {
+		return ormrbac.Open(db, orm.Config{Dialect: orm.Dialect(dialect)}, prefix)
+	}
+	return rbac.NewSQLWithPrefix(db, dialect, prefix)
+}
+
+// dropTables isolates repeated integration runs on the same database.
+func dropTables(t *testing.T, db *sql.DB, prefix string) {
+	t.Helper()
+	for _, table := range []string{"roles", "permissions", "role_permissions", "role_inheritance", "subject_roles", "audit_log", "revisions"} {
+		if _, err := db.Exec("DROP TABLE " + prefix + table); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // upgrade simulates an interrupted import, then checks history and incremental membership changes.
-func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
+func upgrade(t *testing.T, db *sql.DB, dialect rbac.Dialect, adapter string) {
 	t.Helper()
 	ctx := context.Background()
 	prefix := fmt.Sprintf("legacy_%d_", time.Now().UnixNano())
-	store, err := authzadmin.NewSQLWithPrefix(db, dialect, prefix)
+	store, err := openAdapter(db, dialect, prefix, adapter)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.SetMaxOpenConns(db.Stats().MaxOpenConnections)
 	db.SetMaxOpenConns(1)
 	if err = store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		for _, table := range []string{"roles", "permissions", "role_permissions", "role_inheritance", "subject_roles", "audit_log", "revisions"} {
-			if _, err := db.Exec("DROP TABLE " + prefix + table); err != nil {
-				t.Error(err)
-			}
-		}
-	}()
+	defer dropTables(t, db, prefix)
 	first := `{"Version":1,"Actor":"pat","Time":123,"Roles":{"viewer":{"Grants":["read"],"Parents":null}},"Members":{"alice":["viewer"]}}`
 	second := `{"Version":1,"Actor":"kim","Time":456,"Roles":{"viewer":{"Grants":["read"],"Parents":null}},"Members":{"alice":["viewer"],"bob":["viewer"]}}`
 	insert := "INSERT INTO " + prefix + "revisions (scope_key,revision,payload) VALUES ('north',?,?)"
-	if dialect == authzadmin.Postgres {
+	if dialect == rbac.Postgres {
 		insert = "INSERT INTO " + prefix + "revisions (scope_key,revision,payload) VALUES ('north',$1,$2)"
 	}
 	for i, data := range []string{first, "invalid"} {
@@ -237,7 +270,7 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 			t.Fatal(err)
 		}
 	}
-	if err = store.Migrate(ctx); err != authzadmin.ErrInvalid {
+	if err = store.Migrate(ctx); err != rbac.ErrInvalid {
 		t.Fatal("bad snapshot", err)
 	}
 	if _, err = store.Read(ctx, "north"); err == nil {
@@ -260,7 +293,7 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 	}
 	north := store.Scope("north")
 	editor := north.As("alex")
-	if err = editor.DeleteRole(ctx, "viewer"); err != authzadmin.ErrInUse {
+	if err = editor.DeleteRole(ctx, "viewer"); err != rbac.ErrInUse {
 		t.Fatal("assigned role deletion", err)
 	}
 	if err = editor.Remove(ctx, "alice", "viewer"); err != nil {
@@ -302,7 +335,7 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 	if v, err = north.Read(ctx); err != nil || v.Revision() != 5 {
 		t.Fatal("partial write", err)
 	}
-	if _, err = store.At(ctx, "north", 6); err != authzadmin.ErrNotFound {
+	if _, err = store.At(ctx, "north", 6); err != rbac.ErrNotFound {
 		t.Fatal("partial audit", err)
 	}
 }
@@ -310,6 +343,13 @@ func upgrade(t *testing.T, db *sql.DB, dialect authzadmin.Dialect) {
 // TestIgnoredWrite checks that a database silently skipping a write cannot
 // publish an audit entry or make a revocation appear to have succeeded.
 func TestIgnoredWrite(t *testing.T) {
+	for _, adapter := range []string{"sql", "orm"} {
+		t.Run(adapter, func(t *testing.T) { checkIgnoredWrites(t, adapter) })
+	}
+}
+
+// checkIgnoredWrites verifies rollback at each stage of a change.
+func checkIgnoredWrites(t *testing.T, adapter string) {
 	for _, tc := range []struct{ table, op string }{
 		{"revisions", "INSERT"}, {"audit_log", "INSERT"}, {"subject_roles", "UPDATE"}, {"role_permissions", "INSERT"},
 	} {
@@ -321,21 +361,21 @@ func TestIgnoredWrite(t *testing.T) {
 			}
 			defer db.Close()
 			db.SetMaxOpenConns(1)
-			store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+			store, err := openAdapter(db, rbac.SQLite, "authz_", adapter)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err = store.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = store.Apply(ctx, "north", "pat", 0, authzadmin.Create("viewer", "read"), authzadmin.Assign("alice", "viewer")); err != nil {
+			if _, err = store.Apply(ctx, "north", "pat", 0, rbac.Create("viewer", "read"), rbac.Assign("alice", "viewer")); err != nil {
 				t.Fatal(err)
 			}
 			q := "CREATE TRIGGER skip_write BEFORE " + tc.op + " ON authz_" + tc.table + " BEGIN SELECT RAISE(IGNORE); END"
 			if _, err = db.Exec(q); err != nil {
 				t.Fatal(err)
 			}
-			_, err = store.Apply(ctx, "north", "pat", 1, authzadmin.Remove("alice", "viewer"), authzadmin.Grant("viewer", "export"))
+			_, err = store.Apply(ctx, "north", "pat", 1, rbac.Remove("alice", "viewer"), rbac.Grant("viewer", "export"))
 			if err == nil {
 				t.Error("store reported success for an ignored write")
 			}
@@ -343,7 +383,7 @@ func TestIgnoredWrite(t *testing.T) {
 			if err != nil || view.Revision() != 1 || !view.Allows("alice", "read") || view.Allows("alice", "export") {
 				t.Fatal("unexpected state", view.Revision(), view.Roles("alice"), err)
 			}
-			if _, err = store.At(ctx, "north", 2); err != authzadmin.ErrNotFound {
+			if _, err = store.At(ctx, "north", 2); err != rbac.ErrNotFound {
 				t.Fatal("unexpected history", err)
 			}
 		})

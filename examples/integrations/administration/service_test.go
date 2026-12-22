@@ -13,9 +13,8 @@ import (
 
 	"github.com/goforj/authz"
 	"github.com/goforj/authz/authzcache"
-	"github.com/redis/go-redis/v9"
+	"github.com/goforj/authz/examples/integrations/internal/redistest"
 	"goforj.dev/cache"
-	"goforj.dev/cache/driver/rediscache"
 )
 
 // openService gives each process its own connection to the same authoritative database.
@@ -107,9 +106,7 @@ func TestReplica(t *testing.T) {
 		t.Skip("set AUTHZ_EXAMPLE_REDIS to run the cross-process check")
 	}
 	ctx := context.Background()
-	client := redis.NewClient(&redis.Options{Addr: addr})
-	defer client.Close()
-	store := rediscache.New(rediscache.Config{Client: client})
+	store, _ := redistest.Open(t, addr)
 	if db := os.Getenv("AUTHZ_CHILD_DB"); db != "" {
 		reader := openService(t, db, store, os.Getenv("AUTHZ_CHILD_KEY"))
 		check(t, reader, "north", "alice", os.Getenv("AUTHZ_CHILD_EXPECT") == "true")

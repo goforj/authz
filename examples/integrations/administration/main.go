@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/goforj/authz"
@@ -24,12 +25,16 @@ func main() {
 
 // run demonstrates a cached permission losing its grant after a committed edit.
 func run(ctx context.Context) error {
-	db, err := sql.Open("sqlite3", ":memory:")
+	dir, err := os.MkdirTemp("", "authz-roles-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "roles.db"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 	directory, err := authzcache.New(cache.NewMemoryStore(ctx), "demo", time.Minute)
 	if err != nil {
 		return err

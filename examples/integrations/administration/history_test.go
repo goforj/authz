@@ -9,25 +9,25 @@ import (
 	"time"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 )
 
 // compareHistory replays a fixed mix of grants, assignments and inheritance
 // changes. A separate pool reads each revision after all later edits commit.
-func compareHistory(t *testing.T, writer, reader *authzadmin.Store) {
+func compareHistory(t *testing.T, writer, reader *rbac.Store) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	scope := fmt.Sprintf("history-%d", time.Now().UnixNano())
-	reference := authzadmin.NewMemory()
+	reference := rbac.NewMemory()
 	roles := []authz.Role{"viewer", "editor", "owner"}
 	keys := []authz.Permission{"read", "write", "remove"}
 	members := []string{"alice", "Alice", "bob", "zoë", "zoe\u0308", "李", "🙂", "u:8"}
 	rng := rand.New(rand.NewPCG(111, 235))
-	edits := []authzadmin.Change{
-		authzadmin.Create("viewer", "read"), authzadmin.Create("editor", "write"),
-		authzadmin.Create("owner"), authzadmin.Inherit("owner", "editor", "viewer"),
-		authzadmin.Assign("alice", "owner"),
+	edits := []rbac.Change{
+		rbac.Create("viewer", "read"), rbac.Create("editor", "write"),
+		rbac.Create("owner"), rbac.Inherit("owner", "editor", "viewer"),
+		rbac.Assign("alice", "owner"),
 	}
 	const revisions = 128
 	for i := range revisions {
@@ -37,16 +37,16 @@ func compareHistory(t *testing.T, writer, reader *authzadmin.Store) {
 				u := members[rng.IntN(len(members))]
 				key := keys[rng.IntN(len(keys))]
 				role := roles[rng.IntN(len(roles))]
-				choices := []authzadmin.Change{
-					authzadmin.Assign(u, role), authzadmin.Remove(u, role),
-					authzadmin.Grant(role, key), authzadmin.Revoke(role, key),
-					authzadmin.Inherit("editor", "viewer"), authzadmin.Detach("editor", "viewer"),
+				choices := []rbac.Change{
+					rbac.Assign(u, role), rbac.Remove(u, role),
+					rbac.Grant(role, key), rbac.Revoke(role, key),
+					rbac.Inherit("editor", "viewer"), rbac.Detach("editor", "viewer"),
 				}
 				edits = append(edits, choices[rng.IntN(len(choices))])
 			}
 		}
 		actor := members[i%len(members)]
-		for _, store := range []*authzadmin.Store{reference, writer} {
+		for _, store := range []*rbac.Store{reference, writer} {
 			if _, err := store.Apply(ctx, scope, actor, uint64(i), edits...); err != nil {
 				t.Fatalf("writing revision %d: %v", i+1, err)
 			}

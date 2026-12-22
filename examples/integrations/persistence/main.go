@@ -6,10 +6,11 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 	_ "github.com/mattn/go-sqlite3"
 	"goforj.dev/cache"
 )
@@ -22,16 +23,20 @@ func main() {
 	}
 }
 
-// run keeps the example database private to one SQLite connection.
+// run uses a disposable SQLite file so repeated runs start with an empty database.
 func run() error {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite3", ":memory:")
+	dir, err := os.MkdirTemp("", "authz-roles-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "roles.db"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	store, err := authzadmin.NewSQL(db, authzadmin.SQLite)
+	store, err := rbac.NewSQL(db, rbac.SQLite)
 	if err != nil {
 		return err
 	}
@@ -46,8 +51,8 @@ func run() error {
 	const viewer authz.Role = "viewer"
 	const read authz.Permission = "device:read"
 	_, err = store.Apply(ctx, "north", "setup", 0,
-		authzadmin.Create(viewer, read),
-		authzadmin.Assign("alice", viewer),
+		rbac.Create(viewer, read),
+		rbac.Assign("alice", viewer),
 	)
 	if err != nil {
 		return err

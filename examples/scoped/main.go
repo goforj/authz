@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/authzadmin"
+	"github.com/goforj/authz/rbac"
 )
 
 // main reports command failures to the shell.
@@ -18,27 +18,30 @@ func main() {
 	}
 }
 
-// run runs as a trusted provisioning job with independent authority to edit roles.
+// run provisions a trusted workspace and then checks just one member.
 func run() error {
+	const workspace = "north"
 	const (
 		editor  authz.Role       = "editor"
 		publish authz.Permission = "article:publish"
 	)
 	ctx := context.Background()
-	store := authzadmin.NewMemory()
-	north := store.Scope("north")
-	roles := north.As("provisioner")
+	store := rbac.NewMemory()
+	roles := store.Scope(workspace).As("provisioner")
 	if err := roles.CreateRole(ctx, editor, publish); err != nil {
 		return err
 	}
 	if err := roles.Assign(ctx, "alice", editor); err != nil {
 		return err
 	}
-	view, err := north.Read(ctx)
+	grants, err := store.Grants(ctx, workspace, "alice")
 	if err != nil {
 		return err
 	}
-	fmt.Println("Can publish:", view.Allows("alice", publish))
-	// Can publish: true
+	if err := grants.Require(publish); err != nil {
+		return err
+	}
+	fmt.Println("Alice can publish in", workspace)
+	// Alice can publish in north
 	return nil
 }

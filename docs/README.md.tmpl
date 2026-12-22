@@ -195,7 +195,7 @@ Each lookup checks the revision on the primary database. Concurrent requests for
 For the [ORM example](examples/integrations/loading/main.go), use Go 1.27 or later. The adapter selects the matching parent module. Install the adapter and GoForj Cache together.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@5b1ac3a641a2 goforj.dev/cache@v0.10.2
+go get github.com/goforj/authz/rbac/ormrbac@4c02e5250b7c goforj.dev/cache@v0.10.2
 ```
 
 The example creates a temporary SQLite file and deletes it on exit. To run it, enable cgo, install a C compiler and add the SQLite driver.

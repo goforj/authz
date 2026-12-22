@@ -3,7 +3,7 @@
 Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Go selects the matching parent dependency when you install the nested module. To try the adapter before its first tag, use this revision.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@5b1ac3a641a2
+go get github.com/goforj/authz/rbac/ormrbac@4c02e5250b7c
 ```
 
 ## Open a store

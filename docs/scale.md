@@ -117,6 +117,12 @@ Hits count reader lookups that avoided membership SQL, including concurrent call
 | orm-local-peer-mixed | 32,436 | 1.65 ms | 6.31 ms | 13.11 ms | 63 | 3763 | 4.79 | 1.271 | 79.93% | 13,406 | 15.30 ms |
 | orm-local-sweep | 55,981 | 1.68 ms | 5.62 ms | 8.65 ms | 81 | 4724 | 28.09 | 1.005 | 0.00% | 1,000,000 |  |
 
+## Editing two members
+
+The `batch-edit` check changes the roles of two existing members through SQL and restores both through ORM. Each adapter must read exactly two rows in one assignment query, even in a scope of one million members. The other adapter verifies both decisions and checks that a third member kept their original permission. The workload counts audit revisions after both edits.
+
+To run just this check against the disposable PostgreSQL database, use `AUTHZ_SCALE=1 go -C examples/integrations test -run '^TestScale$/^1000000-users-1-tenants$/^batch-edit$' -v -count=1 ./administration`. Look for `assignment_queries=1 assignment_rows=2` for both adapters.
+
 ## Budgets and limits
 
 At one million subjects in a single tenant the initial ORM path used six statements and 357 allocations per lookup. Profiling identified repeated graph loads and full-row reads. Reusing the compiled graph and projecting the revision and assigned roles reduced the original short run to 2.001 statements and 85 allocations per read.
@@ -142,4 +148,4 @@ A separate SQLite benchmark over 1,000 members measured the following medians ac
 
 A static single-role check over eight keys took 12.86 ns with zero allocations. A pinned view represents one revision. The in-memory editor keeps serialized history and grows with edits. Use persistent storage for large directories.
 
-A committed ORM pool retains up to 256 compiled scope graphs. Each `NewCached` handle retains up to 4,096 scope graphs. Their sizes depend on role definitions. A concurrent edit can commit after a revision check. Recheck at the write boundary and coordinate the edit transaction when stronger serialization is required. Full history views and batch administration can load a whole scope. Keep request paths on targeted lookups and scoped membership edits.
+A committed ORM pool retains up to 256 compiled scope graphs. Each `NewCached` handle retains up to 4,096 scope graphs. Their sizes depend on role definitions. A concurrent edit can commit after a revision check. Recheck at the write boundary and coordinate the edit transaction when stronger serialization is required. `Store.Read`, `Store.At`, `Store.Apply` and role deletion load a whole scope. For an assignment batch, use the [scoped editor](administration.md#single-edits-and-batches).

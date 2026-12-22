@@ -1,4 +1,4 @@
-// Command loading checks for revocation by another writer with GoForj Cache and GoForj ORM.
+// Command loading transfers a role in one edit and checks both members through GoForj Cache.
 package main
 
 import (
@@ -60,9 +60,12 @@ func run() error {
 	fmt.Println("Can Alice read?", alice.Grants.Can("read"))
 	// Can Alice read? true
 
-	// A separate writer can change the membership without touching this process's cache.
+	// A second writer transfers the role without touching this process's cache.
 	writer := source.Scope("north").As("operator")
-	if err := writer.Apply(ctx, alice.Revision, rbac.Remove("alice", "reader")); err != nil {
+	if err := writer.Apply(ctx, alice.Revision,
+		rbac.Remove("alice", "reader"),
+		rbac.Assign("bob", "reader"),
+	); err != nil {
 		return err
 	}
 	grants, err := roles.Grants(ctx, "north", "alice")
@@ -71,5 +74,12 @@ func run() error {
 	}
 	fmt.Println("Can Alice still read?", grants.Can("read"))
 	// Can Alice still read? false
+
+	bob, err := roles.Grants(ctx, "north", "bob")
+	if err != nil {
+		return err
+	}
+	fmt.Println("Can Bob read?", bob.Can("read"))
+	// Can Bob read? true
 	return nil
 }

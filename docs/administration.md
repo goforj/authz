@@ -14,7 +14,7 @@ Keep the same database dialect and table prefix. The package rename requires no 
 
 For an independently authorized job, bind the scope and actor once with `roles := store.Scope("north").As("provisioner")`. Call `roles.CreateRole`, `Grant`, `Revoke`, `Inherit`, `Detach`, `Assign`, `Remove` or `DeleteRole` with a context and the arguments shown below. Each call reads current state and attempts one commit. Earlier calls remain committed if a later one fails. See the [scoped example](../examples/scoped/main.go).
 
-Use `store.Scope(scope).As(actor).Apply(ctx, expected, changes...)` for an atomic batch at a checked revision. A change to one member can then use a targeted read. Use `Store.Apply` when you also need the full updated view.
+Use `store.Scope(scope).As(actor).Apply(ctx, expected, changes...)` for an atomic batch at a checked revision. The SQL and ORM stores read the role graph and the assignments of the members named in the batch. The [role transfer example](../examples/integrations/loading/main.go) removes a role from Alice and gives it to Bob in one revision. Use `Store.Apply` when you also need the full updated view.
 
 ## Authorize an edit
 
@@ -79,10 +79,11 @@ History has no automatic cleanup. Memory stores keep complete snapshots with a 4
 | Operation | Data loaded |
 | --- | --- |
 | Scoped `CreateRole`, `Grant`, `Revoke`, `Inherit`, `Detach` | Role graph only |
-| `Store.Grants`, `Lookup`, scoped `Assign`, `Remove` and `Editor.Apply` for one member | Role graph and the specified member's assignments |
-| `Read`, `At`, `Store.Apply`, scoped `DeleteRole` and `Editor.Apply` with several members or a role deletion | Role graph and all assignments, including the references checked before deletion |
+| `Store.Grants`, `Lookup`, scoped `Assign` and `Remove` | Role graph and the specified member's assignments |
+| `Editor.Apply` without a role deletion | Role graph and assignments for up to 500 distinct members per query. Changes run in the order you supplied. |
+| `Read`, `At`, `Store.Apply`, scoped `DeleteRole` and `Editor.Apply` with a role deletion | Role graph and all assignments, including the references checked before deletion |
 
-Run `go -C examples/integrations test -run '^$' -bench BenchmarkRoleEdit -benchtime=20x -benchmem ./administration` to measure scoped SQLite permission edits at 10, 1,000 and 10,000 members. The fixed iteration count keeps revision history comparable across runs.
+Run `go -C examples/integrations test -run '^$' -bench '^(BenchmarkRoleEdit|BenchmarkBatchEdit)$' -benchtime=20x -benchmem ./administration` to measure SQLite permission edits and two-member role transfers at 10, 1,000 and 10,000 members. The fixed iteration count keeps revision history comparable across runs.
 
 For edits that share a transaction with other application tables, see the [application-owned schema](../examples/integrations/administration/service.go).
 
@@ -135,7 +136,7 @@ if err != nil {
 }
 ```
 
-Bulk modes keep complete assignments in process memory. They ignore `Store` and reject nonzero `MaxUsers` or `TTL`. Each cached store retains at most 4,096 scope graphs. Lazy modes evict the oldest admitted scope when full. `OnStartup` accepts at most that many scopes. See [measured memory costs](scale.md).
+Bulk modes keep complete assignments in process memory. They ignore `Store` and reject nonzero `MaxUsers` or `TTL`. Each cached store retains at most 4,096 scope graphs. Lazy modes evict the oldest admitted scope when full. `OnStartup` checks the entire list for invalid or duplicate keys before reading the first scope. It accepts up to 4,096 scopes. See [measured memory costs](scale.md).
 
 If `NewCached` returns `rbac.ErrInvalid`, check the source and loading mode before changing the database.
 

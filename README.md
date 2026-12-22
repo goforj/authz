@@ -403,12 +403,12 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 ## Role administration
 
-Use [rbac](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
+Use [rbac](docs/administration.md) when each organization manages its own roles. Use `store.Scope(scope).As(actor).Apply` to change several members in one revision. Use `store.Apply` when you need the full updated view. SQL stores write only changed relationships and keep revision history.
 
 Install the development revision with Go 1.24 or later. If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade.
 
 ```sh
-go get github.com/goforj/authz/rbac@745049d33fc2
+go get github.com/goforj/authz/rbac@a7ac70be05fc
 ```
 
 Import `github.com/goforj/authz/rbac`. The [complete example](examples/scoped/main.go) runs in memory. To keep edits across restarts, open a [SQL or ORM store](#newsql--migrate--cachedgrants) instead of calling `rbac.NewMemory`.
@@ -530,7 +530,7 @@ Each lookup checks the revision on the primary database. Concurrent requests for
 For the [ORM example](examples/integrations/loading/main.go), use Go 1.27 or later. The adapter selects the matching parent module. Install the adapter and GoForj Cache together.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@4c02e5250b7c goforj.dev/cache@v0.10.2
+go get github.com/goforj/authz/rbac/ormrbac@62d023024b08 goforj.dev/cache@v0.10.2
 ```
 
 The example creates a temporary SQLite file and deletes it on exit. To run it, enable cgo, install a C compiler and add the SQLite driver.
@@ -539,7 +539,7 @@ The example creates a temporary SQLite file and deletes it on exit. To run it, e
 go get github.com/mattn/go-sqlite3@v1.14.53
 ```
 
-Here `db` is the SQLite connection pool. The cached store writes Alice's assignment through the [ORM store](rbac/ormrbac/README.md#open-a-store). A second writer revokes it directly through `source`. The next check through `roles` sees the change.
+Here `db` is the SQLite connection pool. The cached store writes Alice's assignment through the [ORM store](rbac/ormrbac/README.md#open-a-store). A second writer transfers the role to Bob in one revision through `source`. The scoped editor reads only Alice's and Bob's assignments. The next checks through `roles` show the change for both members.
 
 ```go
 source, err := ormrbac.Open(db, orm.Config{Dialect: orm.SQLite}, "authz_")
@@ -566,9 +566,12 @@ if err != nil {
 fmt.Println("Can Alice read?", alice.Grants.Can("read"))
 // Can Alice read? true
 
-// A separate writer can change the membership without touching this process's cache.
+// A second writer transfers the role without touching this process's cache.
 writer := source.Scope("north").As("operator")
-if err := writer.Apply(ctx, alice.Revision, rbac.Remove("alice", "reader")); err != nil {
+if err := writer.Apply(ctx, alice.Revision,
+	rbac.Remove("alice", "reader"),
+	rbac.Assign("bob", "reader"),
+); err != nil {
 	return err
 }
 grants, err := roles.Grants(ctx, "north", "alice")
@@ -577,6 +580,13 @@ if err != nil {
 }
 fmt.Println("Can Alice still read?", grants.Can("read"))
 // Can Alice still read? false
+
+bob, err := roles.Grants(ctx, "north", "bob")
+if err != nil {
+	return err
+}
+fmt.Println("Can Bob read?", bob.Can("read"))
+// Can Bob read? true
 ```
 
 Only set `SingleWriter: true` when every edit goes through the same cached store. That option skips the primary revision check on warm reads. Writes still commit to the database. A separate writer like the one above could revoke access without the cached store seeing the change.
@@ -747,7 +757,7 @@ Replace `quickstart` with any directory below, including paths such as `integrat
 - [`integrations/casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy.
 - [`integrations/distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis.
 - [`integrations/identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal.
-- [`integrations/loading`](examples/integrations/loading/main.go) checks for revocation by another writer with GoForj Cache and GoForj ORM.
+- [`integrations/loading`](examples/integrations/loading/main.go) transfers a role in one edit and checks both members through GoForj Cache.
 - [`integrations/persistence`](examples/integrations/persistence/main.go) reads revisioned permissions from SQLite through GoForj Cache.
 - [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision.
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation.

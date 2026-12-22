@@ -3,7 +3,7 @@
 Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Go selects the matching parent dependency when you install the nested module. To try the adapter before its first tag, use this revision.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@4c02e5250b7c
+go get github.com/goforj/authz/rbac/ormrbac@62d023024b08
 ```
 
 ## Open a store
@@ -20,7 +20,9 @@ return roles.Migrate(ctx)
 
 Run migration during deployment. Generated Projects already own the seven tables through their migrations. Use one owner for schema changes. The adapter borrows the pool and uses its primary for authorization. Keep the original table prefix when moving from SQL.
 
-Use `roles.Scope("north").As("provisioner")` only after checking the editor's authority. Use [revision-checked edits](../../docs/administration.md#authorize-an-edit) when the editor's permissions can change. Resolve a single user with `roles.Grants(ctx, scope, subject)`. A full `Read` loads all members.
+Use `roles.Scope("north").As("provisioner")` only after checking the editor's authority. Use [revision-checked edits](../../docs/administration.md#authorize-an-edit) when the editor's permissions can change. Use `roles.Grants(ctx, scope, subject)` for permission checks or `roles.Lookup(ctx, scope, subject)` for direct roles and the revision as well. Both calls reuse the compiled role graph for the current revision when caching is available.
+
+For a batch edit, use `roles.Scope(scope).As(actor).Apply(ctx, revision, changes...)`. The adapter reads the named members in groups of up to 500. Deleting a role requires checking every assignment. A full `Read` or `Store.Apply` also loads all members.
 
 ## Cache active members
 

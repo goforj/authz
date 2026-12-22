@@ -14,7 +14,7 @@
 
 Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library and requires Go 1.24 or newer.
 
-Install authz in your Go module. To try it in an empty directory, run `go mod init example.com/permissions` first.
+For static permissions, install the tagged release. In an empty directory, run `go mod init example.com/permissions` first. For editable roles, use the [RBAC preview](#role-administration).
 
 ```sh
 go get github.com/goforj/authz
@@ -405,32 +405,45 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 Use [rbac](docs/administration.md) when each organization manages its own roles. Use the scoped editor for independent changes and `Apply` for an atomic batch. SQL stores write only changed relationships and keep revision history.
 
+Version `v0.2.0` includes `authzadmin`. The new `rbac` package is available at this development revision for Go 1.24 and later.
+
+```sh
+go get github.com/goforj/authz/rbac@63f772a09649
+```
+
+Import `github.com/goforj/authz/rbac`. The [complete example](examples/scoped/main.go) runs in memory. To keep edits across restarts, open a [SQL or ORM store](#newsql--migrate--cachedgrants) instead of calling `rbac.NewMemory`.
+
 ### Scope · As · CreateRole · Assign
 
 A provisioning job can make one change at a time. Each call commits independently. `As` records the actor. Your application checks their authority.
 
 ```go
+const workspace = "north"
 const (
 	editor  authz.Role       = "editor"
 	publish authz.Permission = "article:publish"
 )
 ctx := context.Background()
 store := rbac.NewMemory()
-north := store.Scope("north")
-roles := north.As("provisioner")
+roles := store.Scope(workspace).As("provisioner")
 if err := roles.CreateRole(ctx, editor, publish); err != nil {
 	return err
 }
 if err := roles.Assign(ctx, "alice", editor); err != nil {
 	return err
 }
-view, err := north.Read(ctx)
+grants, err := store.Grants(ctx, workspace, "alice")
 if err != nil {
 	return err
 }
-fmt.Println("Can publish:", view.Allows("alice", publish))
-// Can publish: true
+if err := grants.Require(publish); err != nil {
+	return err
+}
+fmt.Println("Alice can publish in", workspace)
+// Alice can publish in north
 ```
+
+`store.Grants` resolves one subject. Use `grants.Require(publish)` to stop a service on denial and `grants.Can(publish)` to decide whether to show the action. Reserve `Read` for administration that needs the entire membership list.
 
 For edits that depend on the actor's current permissions, pass the revision you authorized to `Apply` instead.
 
@@ -512,12 +525,23 @@ Wrap the SQL or ORM store once at startup. By default, `rbac.NewCached` loads an
 
 Each lookup checks the revision on the primary database. Concurrent requests for the same organization can share a query that starts after they arrive. If another server revokes access, the next lookup sees the change without waiting for cache expiry.
 
-The [ORM example](examples/integrations/loading/main.go) owns every write through one store, so it can set `SingleWriter: true` to skip database reads on warm requests. Leave it off when an independent worker, another server or a separate transaction can edit access.
+For the [ORM example](examples/integrations/loading/main.go), use Go 1.27 or later. The adapter selects the matching parent module. Install the adapter and GoForj Cache together.
+
+```sh
+go get github.com/goforj/authz/rbac/ormrbac@5b1ac3a641a2 goforj.dev/cache@v0.10.2
+```
+
+The complete example uses an in-memory SQLite database. To run it, enable cgo, install a C compiler and add the SQLite driver.
+
+```sh
+go get github.com/mattn/go-sqlite3@v1.14.53
+```
+
+Here `source` is the [ORM store](rbac/ormrbac/README.md#open-a-store) after migration. A second writer revokes Alice's role through `source`. The next check through `roles` sees the change.
 
 ```go
 roles, err := rbac.NewCached(ctx, source, rbac.CacheConfig{
-	Store:        cache.NewMemoryStore(ctx),
-	SingleWriter: true,
+	Store: cache.NewMemoryStore(ctx),
 })
 if err != nil {
 	return err
@@ -532,7 +556,10 @@ if err != nil {
 }
 fmt.Println("Can Alice read?", alice.Grants.Can("read"))
 // Can Alice read? true
-if err := editor.Apply(ctx, alice.Revision, rbac.Remove("alice", "reader")); err != nil {
+
+// A separate writer can change the membership without touching this process's cache.
+writer := source.Scope("north").As("operator")
+if err := writer.Apply(ctx, alice.Revision, rbac.Remove("alice", "reader")); err != nil {
 	return err
 }
 grants, err := roles.Grants(ctx, "north", "alice")
@@ -542,6 +569,8 @@ if err != nil {
 fmt.Println("Can Alice still read?", grants.Can("read"))
 // Can Alice still read? false
 ```
+
+Only set `SingleWriter: true` when every edit goes through the same cached store. That mode skips SQL on a warm hit and would miss the separate writer in this example.
 
 Use `Lookup` for the member's direct roles, effective grants and revision together. Use `Grants` when you only need permission checks. In both cases, resolve again on the next request.
 
@@ -709,7 +738,7 @@ Replace `quickstart` with any directory below, including paths such as `integrat
 - [`integrations/casbin`](examples/integrations/casbin/main.go) adapts a tenant-scoped enforcer to a typed policy.
 - [`integrations/distributed`](examples/integrations/distributed/main.go) uses one policy with memory or Redis.
 - [`integrations/identity`](examples/integrations/identity/main.go) checks ownership with an authenticated principal.
-- [`integrations/loading`](examples/integrations/loading/main.go) caches active members with GoForj Cache and commits edits through GoForj ORM.
+- [`integrations/loading`](examples/integrations/loading/main.go) checks for revocation by another writer with GoForj Cache and GoForj ORM.
 - [`integrations/persistence`](examples/integrations/persistence/main.go) reads revisioned permissions from SQLite through GoForj Cache.
 - [`management`](examples/management/main.go) revokes an inherited permission and inspects the previous revision.
 - [`policy`](examples/policy/main.go) shares a rename policy between a request and a queued operation.

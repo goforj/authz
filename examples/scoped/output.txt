@@ -1,1 +1,1 @@
-Can publish: true
+Alice can publish in north

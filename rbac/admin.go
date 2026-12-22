@@ -1,6 +1,14 @@
 // Package rbac manages revisioned role definitions and assignments for
-// independently administered scopes. The application authenticates the
-// editor and authorizes each change against the revision passed to Apply.
+// independently administered scopes. Start with [NewMemory] for an in-process
+// store or [NewSQL] for a database. Wrap a committed store with [NewCached]
+// to load active members on demand.
+//
+// Use [Store.Grants] for one member's permissions or [Store.Lookup] when
+// the caller also needs direct roles and the revision. [Store.Read] loads
+// every member in a scope for administration.
+//
+// The application authenticates the editor and authorizes each change
+// against the revision passed to [Editor.Apply].
 package rbac
 
 import (

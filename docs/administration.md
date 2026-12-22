@@ -131,6 +131,12 @@ if err != nil {
 
 Bulk modes keep complete assignments in process memory. They ignore `Store` and reject nonzero `MaxUsers` or `TTL`. Each cached store retains at most 4,096 scope graphs. Lazy modes evict the oldest admitted scope when full. `OnStartup` accepts at most that many scopes. See [measured memory costs](scale.md).
 
+If `NewCached` returns `rbac.ErrInvalid`, check the source and loading mode before changing the database.
+
+- Pass the original committed store. A transaction, a request-specific ORM session or a store already wrapped by `NewCached` or `WithCache` cannot serve as the source.
+- For `PerUser`, supply `Store`, leave `Scopes` empty and use nonnegative `MaxUsers` and `TTL`.
+- For `PerScope`, leave `Scopes` empty. For `OnStartup`, supply 1 to 4,096 distinct, valid scope keys. Leave `MaxUsers` and `TTL` at zero for either bulk mode.
+
 ### When one store owns every write
 
 Set `SingleWriter: true` with any loading mode only when all edits go through the returned handle. With a memory store, warm lookups then use no SQL. Concurrent editors can share this handle. Edits commit to the database before the store updates the role graph and affected warm assignments. A lookup that overlaps a cache update can reload the scope from the primary. If an edit races with a pending fill for the same member or the update fails, the store discards that scope's cached state. A delayed cache write cannot restore the old permission.

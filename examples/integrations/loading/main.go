@@ -1,4 +1,4 @@
-// Command loading caches active members with GoForj Cache and commits edits through GoForj ORM.
+// Command loading checks for revocation by another writer with GoForj Cache and GoForj ORM.
 package main
 
 import (
@@ -39,8 +39,7 @@ func run() error {
 		return err
 	}
 	roles, err := rbac.NewCached(ctx, source, rbac.CacheConfig{
-		Store:        cache.NewMemoryStore(ctx),
-		SingleWriter: true,
+		Store: cache.NewMemoryStore(ctx),
 	})
 	if err != nil {
 		return err
@@ -55,7 +54,10 @@ func run() error {
 	}
 	fmt.Println("Can Alice read?", alice.Grants.Can("read"))
 	// Can Alice read? true
-	if err := editor.Apply(ctx, alice.Revision, rbac.Remove("alice", "reader")); err != nil {
+
+	// A separate writer can change the membership without touching this process's cache.
+	writer := source.Scope("north").As("operator")
+	if err := writer.Apply(ctx, alice.Revision, rbac.Remove("alice", "reader")); err != nil {
 		return err
 	}
 	grants, err := roles.Grants(ctx, "north", "alice")

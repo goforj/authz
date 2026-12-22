@@ -28,13 +28,14 @@ const (
 
 // CacheConfig controls when a store reads memberships and checks for outside writes.
 // The default loads one user at a time and verifies the primary revision on every lookup.
+// Supply Store for [PerUser]. For bulk modes, leave MaxUsers and TTL at zero.
 type CacheConfig struct {
 	// Store holds PerUser assignments. Supply a GoForj memory store for
 	// in-process reads. Bulk modes keep their own scope snapshots.
 	Store authzcache.Store
 	// Load defaults to PerUser. Bulk modes keep complete views in memory.
 	Load LoadMode
-	// Scopes names the complete set of scopes served by OnStartup.
+	// Scopes lists 1 to 4,096 distinct scope keys for OnStartup. Leave it empty for other modes.
 	Scopes []string
 	// MaxUsers bounds PerUser entries across all scopes. Zero selects 65,536.
 	MaxUsers int
@@ -69,6 +70,10 @@ const maxLocalScopes = 4096
 // Use the returned store for reads and writes. Borrowed transactions and
 // request-specific ORM sessions are ineligible. Run migrations before OnStartup.
 // Keep SingleWriter disabled when independent processes can change permissions.
+//
+// For the default [PerUser] mode, pass CacheConfig{Store: cache.NewMemoryStore(ctx)}
+// with goforj.dev/cache. [PerScope] needs only Load. [OnStartup] also requires
+// Scopes. Use the original uncached source for each configuration.
 func NewCached(ctx context.Context, source *Store, cfg CacheConfig) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

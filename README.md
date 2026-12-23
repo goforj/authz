@@ -14,7 +14,7 @@
 
 Declare role and permission keys once as typed Go constants. An operator inherits read access from a viewer and can rename devices. Only a manager can delete them. Resolve the signed-in member's grants once per operation. The core uses only the standard library and requires Go 1.24 or newer.
 
-For static permissions, install the tagged release. In an empty directory, run `go mod init example.com/permissions` first. For editable roles, use the [RBAC preview](#role-administration).
+Run this command in your Go module. In an empty directory, run `go mod init example.com/permissions` first. For roles that users can edit, see [role administration](#role-administration).
 
 ```sh
 go get github.com/goforj/authz
@@ -405,10 +405,10 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 Use [rbac](docs/administration.md) when each organization manages its own roles. Use `store.Scope(scope).As(actor).Apply` to change several members in one revision. Use `store.Apply` when you need the full updated view. SQL stores write only changed relationships and keep revision history.
 
-Install the development revision with Go 1.24 or later. If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade.
+If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade. The `rbac` package requires Go 1.24 or later.
 
 ```sh
-go get github.com/goforj/authz/rbac@a7ac70be05fc
+go get github.com/goforj/authz/rbac
 ```
 
 Import `github.com/goforj/authz/rbac`. The [complete example](examples/scoped/main.go) runs in memory. To keep edits across restarts, open a [SQL or ORM store](#newsql--migrate--cachedgrants) instead of calling `rbac.NewMemory`.
@@ -530,13 +530,13 @@ Each lookup checks the revision on the primary database. Concurrent requests for
 For the [ORM example](examples/integrations/loading/main.go), use Go 1.27 or later. The adapter selects the matching parent module. Install the adapter and GoForj Cache together.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@62d023024b08 goforj.dev/cache@v0.10.2
+go get github.com/goforj/authz/rbac/ormrbac goforj.dev/cache
 ```
 
 The example creates a temporary SQLite file and deletes it on exit. To run it, enable cgo, install a C compiler and add the SQLite driver.
 
 ```sh
-go get github.com/mattn/go-sqlite3@v1.14.53
+go get github.com/mattn/go-sqlite3
 ```
 
 Here `db` is the SQLite connection pool. The cached store writes Alice's assignment through the [ORM store](rbac/ormrbac/README.md#open-a-store). A second writer transfers the role to Bob in one revision through `source`. The scoped editor reads only Alice's and Bob's assignments. The next checks through `roles` show the change for both members.

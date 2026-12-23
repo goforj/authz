@@ -1,9 +1,9 @@
 # GoForj ORM role storage
 
-Use this module with Go 1.27 and GoForj ORM. The parent authorization library remains independent of ORM and supports Go 1.24. Go selects the matching parent dependency when you install the nested module. To try the adapter before its first tag, use this revision.
+Use `ormrbac` to store roles and assignments through GoForj ORM. The adapter requires Go 1.27 or later. Installing it also selects a compatible version of `github.com/goforj/authz`. The parent module supports Go 1.24 without ORM.
 
 ```sh
-go get github.com/goforj/authz/rbac/ormrbac@62d023024b08
+go get github.com/goforj/authz/rbac/ormrbac
 ```
 
 ## Open a store

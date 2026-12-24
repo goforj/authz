@@ -145,6 +145,7 @@ func TestScale(t *testing.T) {
 				{name: "sql", roles: raw},
 				{name: "orm", roles: native},
 				{name: "sql-cache", roles: raw, cached: true},
+				{name: "sql-local-checked", roles: raw, local: true, checked: true},
 				{name: "orm-cache", roles: native, cached: true},
 				{name: "orm-local", roles: native, local: true},
 				{name: "orm-local-checked", roles: native, local: true, checked: true},
@@ -153,11 +154,13 @@ func TestScale(t *testing.T) {
 				cases = append(cases, workload{name: "orm-hot", roles: native, cached: true, hot: true},
 					workload{name: "orm-cold", roles: native, cached: true, cold: true},
 					workload{name: "orm-local-hot", roles: native, local: true, hot: true},
+					workload{name: "sql-local-checked-hot", roles: raw, local: true, checked: true, hot: true},
 					workload{name: "orm-local-checked-hot", roles: native, local: true, checked: true, hot: true},
 					workload{name: "orm-local-cold", roles: native, local: true, cold: true})
 			}
 			cases = append(cases, workload{name: "orm-mixed", roles: native, cached: true, mixed: true},
 				workload{name: "orm-local-mixed", roles: native, local: true, mixed: true},
+				workload{name: "sql-local-peer-mixed", roles: raw, local: true, checked: true, mixed: true},
 				workload{name: "orm-local-peer-mixed", roles: native, local: true, checked: true, mixed: true})
 			if mode == "long" && size.users == 1000000 {
 				cases = append(cases, workload{name: "orm-local-sweep", roles: native, local: true, cold: true, sweep: true})
@@ -492,7 +495,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		t.Fatal("prewarmed subjects missed the 99 percent hit budget")
 	case cached && !mixed && !tc.cold && effectiveHits < reads*7/10:
 		t.Fatal("skewed workload missed the 70 percent hit budget")
-	case !mixed && tenants == 1 && tc.name == "orm" && meter.Load() > 2*reads+5:
+	case !mixed && tenants == 1 && (tc.name == "orm" || tc.name == "sql") && meter.Load() > 2*reads+5:
 		t.Fatal("reloaded a warm role graph")
 	case !mixed && cached && tenants == 1 && meter.Load() > reads*23/10:
 		t.Fatal("excessive warm database traffic")

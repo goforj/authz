@@ -87,6 +87,8 @@ Run `go -C examples/integrations test -run '^$' -bench '^(BenchmarkRoleEdit|Benc
 
 For edits that share a transaction with other application tables, see the [application-owned schema](../examples/integrations/administration/service.go).
 
+A committed SQL or ORM store retains up to 1,024 compiled role graphs. Each lookup checks the primary revision before reusing a graph and reads only the requested subject's assignments. A hash collision can evict a graph. The cache checks both the scope and revision before returning a match. An ORM transaction or session with request-specific policy checks reads through its own session.
+
 ## Upgrading snapshot storage
 
 1. Back up the database and stop all processes using the old schema. Keep the original `authz_` prefix. Changing it creates a separate empty store.

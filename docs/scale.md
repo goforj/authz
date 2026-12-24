@@ -47,6 +47,7 @@ The static and memory cases use the same subject sequence as the SQL and ORM cas
 The memory store limits each encoded revision to 4 MiB. The single-tenant million-user case checks that the oversized snapshot fails with `rbac.ErrInvalid` and commits no roles, assignments or revision. The 1,000-tenant case fits because each snapshot has 1,000 assignments. Use persistent storage when a single scope can outgrow the snapshot limit.
 
 - `sql` and `orm` use persistent stores directly. The `-cache` variants use `WithCache` with revision-checked grants.
+- `sql-local-checked` and `orm-local-checked` use `NewCached` with the default primary revision check. The hot and peer-write cases use the same settings.
 - `orm-local` uses `NewCached` with `PerUser` and `SingleWriter: true`. The `-checked`, `-checked-hot` and `-peer-mixed` variants use the default primary revision check.
 - `-hot` uses only 64 prewarmed users. `-cold` and `-sweep` start empty and visit each selected user once.
 - `-mixed` runs one writer alongside the readers. It assigns and removes a temporary membership 128 times in the long run and eight times in the short run. In `-peer-mixed` the writer uses a separate, uncached handle. Every check immediately after a committed removal must deny access.

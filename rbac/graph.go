@@ -12,7 +12,7 @@ import (
 // Hash collisions evict entries. A full key comparison always precedes use.
 type graphs struct {
 	seed  maphash.Seed
-	slots [256]atomic.Pointer[graph]
+	slots [1024]atomic.Pointer[graph]
 	loads flights[graphKey, *graph]
 }
 

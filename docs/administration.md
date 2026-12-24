@@ -4,7 +4,7 @@ Use [rbac](../rbac) for scopes whose roles or assignments change at runtime. A s
 
 ## Move from authzadmin
 
-Version 0.3.0 replaces the `authzadmin` package with `rbac`. Replace `github.com/goforj/authz/authzadmin` with `github.com/goforj/authz/rbac` and change each `authzadmin.` qualifier to `rbac.`. For example, `authzadmin.NewSQL(db, authzadmin.Postgres)` becomes `rbac.NewSQL(db, rbac.Postgres)`. Run `go test ./...` to find any remaining references.
+Version 0.3.0 and later use the `rbac` package. Replace `github.com/goforj/authz/authzadmin` with `github.com/goforj/authz/rbac` and change each `authzadmin.` qualifier to `rbac.`. For example, `authzadmin.NewSQL(db, authzadmin.Postgres)` becomes `rbac.NewSQL(db, rbac.Postgres)`. Run `go test ./...` to find any remaining references.
 
 The `authzadmin:` error prefix changed to `rbac:`. Use `errors.Is(err, rbac.ErrNotFound)` to check for a missing revision without depending on the message.
 
@@ -86,6 +86,8 @@ History has no automatic cleanup. Memory stores keep complete snapshots with a 4
 Run `go -C examples/integrations test -run '^$' -bench '^(BenchmarkRoleEdit|BenchmarkBatchEdit)$' -benchtime=20x -benchmem ./administration` to measure SQLite permission edits and two-member role transfers at 10, 1,000 and 10,000 members. The fixed iteration count keeps revision history comparable across runs.
 
 For edits that share a transaction with other application tables, see the [application-owned schema](../examples/integrations/administration/service.go).
+
+A committed SQL or ORM store retains up to 1,024 compiled role graphs. A direct lookup checks the primary revision before reusing a graph and reads only the requested subject's assignments. Rebuild stores after restoring a database and rotate shared cache namespaces before serving requests. A hash collision can evict a graph. The cache checks both the scope and revision before returning a match. An ORM transaction or session with request-specific policy checks reads through its own session.
 
 ## Upgrading snapshot storage
 

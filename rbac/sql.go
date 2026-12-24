@@ -57,7 +57,9 @@ func NewSQLWithPrefix(db *sql.DB, dialect Dialect, prefix string) (*Store, error
 	default:
 		return nil, errors.New("rbac: unsupported dialect")
 	}
-	return newStore(d), nil
+	store := newStore(d)
+	store.graphs = newGraphs()
+	return store, nil
 }
 
 // bind translates only the fixed statements in this package.

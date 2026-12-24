@@ -42,7 +42,12 @@ Each of the two sweeps evicted 934,464 keys and retained 65,536. The test checke
 
 In the skewed workload, four in five requests sample 64 hot users and the rest sample the full population. In the 1,000-tenant case those 64 users each belong to a different tenant. Every reader checks an allowed read and a denied write. The test verifies the final membership and audit counts.
 
+The static and memory cases use the same subject sequence as the SQL and ORM cases. Setup runs before timing. The static directory maps subject IDs to tenants and resolves a fixed reader role. The memory store publishes one revision per tenant. Its cached variant uses the default checked per-user cache. For that variant the effective hit count is requests minus cache fills, including callers that shared a fill. Static and uncached memory cases have no grant cache.
+
+The memory store limits each encoded revision to 4 MiB. The single-tenant million-user case checks that the oversized snapshot fails with `rbac.ErrInvalid` and commits no roles, assignments or revision. The 1,000-tenant case fits because each snapshot has 1,000 assignments. Use persistent storage when a single scope can outgrow the snapshot limit.
+
 - `sql` and `orm` use persistent stores directly. The `-cache` variants use `WithCache` with revision-checked grants.
+- `sql-local-checked` and `orm-local-checked` use `NewCached` with the default primary revision check. The hot and peer-write cases use the same settings.
 - `orm-local` uses `NewCached` with `PerUser` and `SingleWriter: true`. The `-checked`, `-checked-hot` and `-peer-mixed` variants use the default primary revision check.
 - `-hot` uses only 64 prewarmed users. `-cold` and `-sweep` start empty and visit each selected user once.
 - `-mixed` runs one writer alongside the readers. It assigns and removes a temporary membership 128 times in the long run and eight times in the short run. In `-peer-mixed` the writer uses a separate, uncached handle. Every check immediately after a committed removal must deny access.
@@ -169,4 +174,4 @@ A separate SQLite benchmark over 1,000 members measured the following medians ac
 
 A static single-role check over eight keys took 12.86 ns with zero allocations. A pinned view represents one revision. The in-memory editor keeps serialized history and grows with edits. Use persistent storage for large directories.
 
-A committed ORM pool retains up to 256 compiled scope graphs. Each `NewCached` handle retains up to 4,096 scope graphs. Their sizes depend on role definitions. A concurrent edit can commit after a revision check. Recheck at the write boundary and coordinate the edit transaction when stronger serialization is required. `Store.Read`, `Store.At`, `Store.Apply` and role deletion load a whole scope. For an assignment batch, use the [scoped editor](administration.md#single-edits-and-batches).
+A committed SQL or ORM store retains up to 1,024 compiled scope graphs. Each `NewCached` handle retains up to 4,096 scope graphs. Their sizes depend on role definitions. A concurrent edit can commit after a revision check. Recheck at the write boundary and coordinate the edit transaction when stronger serialization is required. `Store.Read`, `Store.At`, `Store.Apply` and role deletion load a whole scope. For an assignment batch, use the [scoped editor](administration.md#single-edits-and-batches).

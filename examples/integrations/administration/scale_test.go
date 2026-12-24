@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -30,6 +31,7 @@ type membershipKey struct{}
 
 type queryMeter struct {
 	atomic.Int64
+	db          *sql.DB
 	memberships atomic.Int64
 	rows        atomic.Int64
 }
@@ -114,6 +116,7 @@ func TestScale(t *testing.T) {
 	cfg.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*cfg)
 	defer db.Close()
+	meter.db = db
 	db.SetMaxOpenConns(32)
 	db.SetMaxIdleConns(32)
 	native, err := ormrbac.Open(db, orm.Config{Dialect: orm.Postgres}, "authz_")
@@ -123,21 +126,30 @@ func TestScale(t *testing.T) {
 	if err := native.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := rbac.NewSQL(db, rbac.Postgres)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, size := range []struct{ users, tenants int }{{1000, 1}, {100000, 1}, {1000000, 1}, {1000000, 1000}} {
 		t.Run(fmt.Sprintf("%d-users-%d-tenants", size.users, size.tenants), func(t *testing.T) {
 			seedScale(t, db, size.users, size.tenants)
+			// Truncation reuses revision numbers. Each restored dataset needs a
+			// fresh store so a prior run cannot supply a graph for the same key.
+			raw, err := rbac.NewSQL(db, rbac.Postgres)
+			if err != nil {
+				t.Fatal(err)
+			}
 			native, err := ormrbac.Open(db, orm.Config{Dialect: orm.Postgres}, "authz_")
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Run("static", func(t *testing.T) {
+				measureScale(t, meter, workload{name: "static", static: staticReaders(t, size.users, size.tenants)}, size.users, size.tenants, load)
+			})
+			t.Run("memory", func(t *testing.T) {
+				measureMemory(t, meter, size.users, size.tenants, load)
+			})
 			cases := []workload{
 				{name: "sql", roles: raw},
 				{name: "orm", roles: native},
 				{name: "sql-cache", roles: raw, cached: true},
+				{name: "sql-local-checked", roles: raw, local: true, checked: true},
 				{name: "orm-cache", roles: native, cached: true},
 				{name: "orm-local", roles: native, local: true},
 				{name: "orm-local-checked", roles: native, local: true, checked: true},
@@ -146,11 +158,13 @@ func TestScale(t *testing.T) {
 				cases = append(cases, workload{name: "orm-hot", roles: native, cached: true, hot: true},
 					workload{name: "orm-cold", roles: native, cached: true, cold: true},
 					workload{name: "orm-local-hot", roles: native, local: true, hot: true},
+					workload{name: "sql-local-checked-hot", roles: raw, local: true, checked: true, hot: true},
 					workload{name: "orm-local-checked-hot", roles: native, local: true, checked: true, hot: true},
 					workload{name: "orm-local-cold", roles: native, local: true, cold: true})
 			}
 			cases = append(cases, workload{name: "orm-mixed", roles: native, cached: true, mixed: true},
 				workload{name: "orm-local-mixed", roles: native, local: true, mixed: true},
+				workload{name: "sql-local-peer-mixed", roles: raw, local: true, checked: true, mixed: true},
 				workload{name: "orm-local-peer-mixed", roles: native, local: true, checked: true, mixed: true})
 			if mode == "long" && size.users == 1000000 {
 				cases = append(cases, workload{name: "orm-local-sweep", roles: native, local: true, cold: true, sweep: true})
@@ -252,6 +266,66 @@ func seedScale(t *testing.T, db *sql.DB, users, tenants int) {
 	}
 }
 
+// staticReaders uses the same tenant membership as the database cases. The
+// application owns the directory and a single immutable reader catalog.
+func staticReaders(t *testing.T, users, tenants int) func(context.Context, string, string) (authz.Grants, error) {
+	t.Helper()
+	access, err := authz.New(authz.Catalog{
+		Permissions: []authz.Permission{"read"},
+		Roles:       map[authz.Role][]authz.Permission{"reader": {"read"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := make(map[string]string, users)
+	for id := range users {
+		scopes[strconv.Itoa(id)] = strconv.Itoa(id % tenants)
+	}
+	return func(ctx context.Context, scope, subject string) (authz.Grants, error) {
+		if err := ctx.Err(); err != nil {
+			return authz.Grants{}, err
+		}
+		if scopes[subject] != scope {
+			return authz.Grants{}, nil
+		}
+		return access.Grants("reader"), nil
+	}
+}
+
+// measureMemory seeds one revision per tenant. A million assignments in one
+// scope exceed the memory backend's 4 MiB encoded snapshot limit.
+func measureMemory(t *testing.T, meter *queryMeter, users, tenants int, load scaleLoad) {
+	t.Helper()
+	store := rbac.NewMemory()
+	for tenant := range tenants {
+		changes := make([]rbac.Change, 0, users/tenants+1)
+		changes = append(changes, rbac.Create("reader", "read"))
+		for id := tenant; id < users; id += tenants {
+			changes = append(changes, rbac.Assign(strconv.Itoa(id), "reader"))
+		}
+		scope := strconv.Itoa(tenant)
+		_, err := store.Apply(t.Context(), scope, "seed", 0, changes...)
+		if users == 1000000 && tenants == 1 {
+			if !errors.Is(err, rbac.ErrInvalid) {
+				t.Fatalf("expected oversized memory snapshot to fail, got %v", err)
+			}
+			view, err := store.Read(t.Context(), scope)
+			if err != nil || view.Revision() != 0 || len(view.Subjects()) != 0 || len(view.RoleNames()) != 0 {
+				t.Fatalf("oversized snapshot changed the store: revision %d, err %v", view.Revision(), err)
+			}
+			t.Log("memory snapshot exceeds 4 MiB, no revision committed")
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	measureScale(t, meter, workload{name: "memory", roles: store, memory: true}, users, tenants, load)
+	t.Run("cached", func(t *testing.T) {
+		measureScale(t, meter, workload{name: "memory-cache", roles: store, memory: true, local: true, checked: true}, users, tenants, load)
+	})
+}
+
 type scaleLoad struct {
 	operations, concurrency, edits int
 }
@@ -259,6 +333,8 @@ type scaleLoad struct {
 type workload struct {
 	name                     string
 	roles                    *rbac.Store
+	static                   func(context.Context, string, string) (authz.Grants, error)
+	memory                   bool
 	cached, mixed, hot, cold bool
 	local, checked, sweep    bool
 }
@@ -283,6 +359,10 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	grants := tc.static
+	if grants == nil {
+		grants = roles.Grants
 	}
 	rng := rand.New(rand.NewPCG(17, 91))
 	ids := make([]int, operations)
@@ -309,6 +389,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	meter.reset()
+	poolBefore := meter.db.Stats()
 	var workers sync.WaitGroup
 	var completed, writes atomic.Int64
 	var longest time.Duration
@@ -347,7 +428,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 			for i := w; i < operations; i += concurrency {
 				id := ids[i]
 				then := time.Now()
-				g, err := roles.Grants(reader, strconv.Itoa(id%tenants), strconv.Itoa(id))
+				g, err := grants(reader, strconv.Itoa(id%tenants), strconv.Itoa(id))
 				times[i] = time.Since(then)
 				if g.Require("write") == nil {
 					writes.Add(1)
@@ -362,6 +443,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	}
 	workers.Wait()
 	elapsed := time.Since(start)
+	poolAfter := meter.db.Stats()
 	runtime.ReadMemStats(&after)
 	var retained runtime.MemStats
 	runtime.GC()
@@ -375,7 +457,15 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	membershipReads := meter.memberships.Load()
 	// A populated slot may hold a different key. Only count reads that avoided membership SQL.
 	effectiveHits := reads - membershipReads
-	if membershipReads > reads || (!cached && effectiveHits != 0) || (cached && !mixed && cm.puts.Load() != membershipReads) {
+	if tc.static != nil || tc.memory {
+		if meter.Load() != 0 {
+			t.Fatal("in-process reader issued SQL")
+		}
+		effectiveHits = 0
+		if cached {
+			effectiveHits = reads - cm.puts.Load()
+		}
+	} else if membershipReads > reads || (!cached && effectiveHits != 0) || (cached && !mixed && cm.puts.Load() != membershipReads) {
 		t.Fatalf("inconsistent database or cache counters: %d reads, %d membership queries, %d fills", reads, membershipReads, cm.puts.Load())
 	}
 	if tc.sweep {
@@ -386,6 +476,8 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		t.Logf("distinct_users=%d evictions=%d retained_keys=%d", reads, cm.evictions.Load(), retainedKeys)
 	}
 	slices.Sort(times)
+	t.Logf("pool_limit=%d pool_waits=%d pool_wait_time=%s", poolAfter.MaxOpenConnections,
+		poolAfter.WaitCount-poolBefore.WaitCount, poolAfter.WaitDuration-poolBefore.WaitDuration)
 	t.Logf("requests=%d workers=%d ops/s=%.0f p50=%s p95=%s p99=%s allocs/op=%d bytes/op=%d heap_delta=%d retained_delta=%d queries/op=%.3f effective_hits=%d hit_rate=%.2f%% fills=%d max_post_revoke_check=%s",
 		reads, concurrency, float64(reads)/elapsed.Seconds(),
 		times[operations/2], times[operations*95/100], times[operations*99/100],
@@ -393,6 +485,10 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(retained.HeapAlloc)-int64(before.HeapAlloc),
 		float64(meter.Load())/float64(reads), effectiveHits, 100*float64(effectiveHits)/float64(reads), cm.puts.Load(), longest)
 	switch {
+	case tc.static != nil || tc.memory:
+		if cached && effectiveHits < reads*7/10 {
+			t.Fatal("skewed workload missed the 70 percent hit budget")
+		}
 	case !mixed && meter.rows.Load() != membershipReads:
 		t.Fatalf("%d targeted queries returned %d membership rows", membershipReads, meter.rows.Load())
 	case tc.checked && tc.hot && (meter.Load() < 1 || meter.Load() > reads || membershipReads != 0):
@@ -407,7 +503,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		t.Fatal("prewarmed subjects missed the 99 percent hit budget")
 	case cached && !mixed && !tc.cold && effectiveHits < reads*7/10:
 		t.Fatal("skewed workload missed the 70 percent hit budget")
-	case !mixed && tenants == 1 && tc.name == "orm" && meter.Load() > 2*reads+5:
+	case !mixed && tenants == 1 && (tc.name == "orm" || tc.name == "sql") && meter.Load() > 2*reads+5:
 		t.Fatal("reloaded a warm role graph")
 	case !mixed && cached && tenants == 1 && meter.Load() > reads*23/10:
 		t.Fatal("excessive warm database traffic")

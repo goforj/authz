@@ -17,7 +17,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"hash/maphash"
 	"maps"
 	"slices"
 	"sync"
@@ -70,7 +69,7 @@ type record driver.Record
 func NewStore(b driver.Backend) *Store {
 	s := newStore(adapter{b})
 	if b.Cacheable() {
-		s.graphs = &graphs{seed: maphash.MakeSeed(), source: b}
+		s.graphs = newGraphs()
 	}
 	return s
 }

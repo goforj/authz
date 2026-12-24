@@ -21,6 +21,7 @@ type script struct {
 	legacy             []driver.Value
 	actor              string
 	missing, orphan    bool
+	noParents          bool
 	commits, rollbacks int
 	reads              []string
 	subjects           []string
@@ -108,6 +109,9 @@ func (s *script) QueryContext(_ context.Context, q string, args []driver.NamedVa
 	case strings.Contains(q, "role_permissions"):
 		return &row{2, []driver.Value{"editor", "read"}}, nil
 	case strings.Contains(q, "role_inheritance"):
+		if s.noParents {
+			return &row{2, nil}, nil
+		}
 		return &row{2, []driver.Value{"editor", "viewer"}}, nil
 	default:
 		return &row{2, []driver.Value{"alice", "editor"}}, nil
@@ -335,5 +339,41 @@ func TestBatchRead(t *testing.T) {
 	fake.fail = "FROM authz_subject_roles"
 	if err := store.Scope("north").As("owner").Apply(t.Context(), 3, Remove("ann", "editor"), Assign("bob", "editor")); err != outage || fake.commits != 0 {
 		t.Fatal("missing assignment data reached a write", err, fake.commits)
+	}
+}
+
+// TestSQLGraphReuse checks the scope revision and subject independently of the compiled catalog.
+func TestSQLGraphReuse(t *testing.T) {
+	ctx := t.Context()
+	fake := &script{actor: "pat", head: 1, noParents: true}
+	db := sql.OpenDB(fake)
+	defer db.Close()
+	store, err := NewSQL(db, SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		member, err := store.Lookup(ctx, "north", "alice")
+		if err != nil || member.Revision != 1 || !member.Grants.Can("read") {
+			t.Fatal(member, err)
+		}
+		fake.fail = "FROM authz_roles"
+	}
+	if !slices.Equal(fake.subjects, []string{"alice", "alice"}) {
+		t.Fatal(fake.subjects)
+	}
+	for _, query := range []string{"MAX(", "FROM authz_subject_roles"} {
+		fake.fail = query
+		if _, err := store.Grants(ctx, "north", "alice"); !errors.Is(err, outage) {
+			t.Fatal(query, err)
+		}
+	}
+	fake.fail = "FROM authz_roles"
+	if _, err := store.Grants(ctx, "south", "alice"); !errors.Is(err, outage) {
+		t.Fatal("reused a different tenant's graph", err)
+	}
+	fake.head++
+	if _, err := store.Grants(ctx, "north", "alice"); !errors.Is(err, outage) {
+		t.Fatal("reused a previous revision", err)
 	}
 }

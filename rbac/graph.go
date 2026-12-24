@@ -6,16 +6,19 @@ import (
 	"sync/atomic"
 
 	"github.com/goforj/authz"
-	"github.com/goforj/authz/rbac/internal/driver"
 )
 
 // graphs bounds retained catalogs independently of the number of tenants and subjects.
 // Hash collisions evict entries. A full key comparison always precedes use.
 type graphs struct {
-	seed   maphash.Seed
-	source driver.Backend
-	slots  [256]atomic.Pointer[graph]
-	loads  flights[graphKey, *graph]
+	seed  maphash.Seed
+	slots [256]atomic.Pointer[graph]
+	loads flights[graphKey, *graph]
+}
+
+// newGraphs shares compiled catalogs across SQL and ORM readers of a committed store.
+func newGraphs() *graphs {
+	return &graphs{seed: maphash.MakeSeed()}
 }
 
 type graphKey struct {
@@ -32,7 +35,7 @@ type graph struct {
 // lookup pins a fresh revision before consulting the local catalog or membership.
 func (g *graphs) lookup(ctx context.Context, s *Store, scope, subject string, n uint64) (Member, error) {
 	if n == 0 {
-		head, err := g.source.Head(ctx, scope)
+		head, err := s.backend.head(ctx, scope)
 		if err != nil || head == 0 {
 			return Member{}, err
 		}
@@ -50,7 +53,7 @@ func (g *graphs) lookup(ctx context.Context, s *Store, scope, subject string, n 
 			return Member{}, err
 		}
 	}
-	roles, err := g.source.Assignments(ctx, scope, n, subject)
+	roles, err := s.assignments(ctx, scope, n, subject)
 	if err != nil {
 		return Member{}, err
 	}

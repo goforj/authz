@@ -4,7 +4,7 @@ Use [rbac](../rbac) for scopes whose roles or assignments change at runtime. A s
 
 ## Move from authzadmin
 
-Version 0.3.0 requires the `rbac` import. This checkout also accepts the published `authzadmin` API. Both packages use the same store and history. To move an application to `rbac`, replace `github.com/goforj/authz/authzadmin` with `github.com/goforj/authz/rbac` and change each `authzadmin.` qualifier to `rbac.`. For example, `authzadmin.NewSQL(db, authzadmin.Postgres)` becomes `rbac.NewSQL(db, rbac.Postgres)`. Run `go test ./...` to find any remaining references.
+Version 0.3.0 and later use the `rbac` package. Replace `github.com/goforj/authz/authzadmin` with `github.com/goforj/authz/rbac` and change each `authzadmin.` qualifier to `rbac.`. For example, `authzadmin.NewSQL(db, authzadmin.Postgres)` becomes `rbac.NewSQL(db, rbac.Postgres)`. Run `go test ./...` to find any remaining references.
 
 The `authzadmin:` error prefix changed to `rbac:`. Use `errors.Is(err, rbac.ErrNotFound)` to check for a missing revision without depending on the message.
 

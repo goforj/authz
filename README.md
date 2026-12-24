@@ -405,7 +405,7 @@ Use `authzhttp.Status(err)` for service errors in your own handlers. See [decisi
 
 Use [rbac](docs/administration.md) when each organization manages its own roles. Use `store.Scope(scope).As(actor).Apply` to change several members in one revision. Use `store.Apply` when you need the full updated view. SQL stores write only changed relationships and keep revision history.
 
-If you used `authzadmin`, [update your imports](docs/administration.md#move-from-authzadmin) when you upgrade. The `rbac` package requires Go 1.24 or later.
+Use `rbac` on Go 1.24 or later. See [moving from authzadmin](docs/administration.md#move-from-authzadmin) for the import change in v0.3.0 and the source compatibility of this checkout.
 
 ```sh
 go get github.com/goforj/authz/rbac

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -134,6 +135,12 @@ func TestScale(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Run("static", func(t *testing.T) {
+				measureScale(t, meter, workload{name: "static", static: staticReaders(t, size.users, size.tenants)}, size.users, size.tenants, load)
+			})
+			t.Run("memory", func(t *testing.T) {
+				measureMemory(t, meter, size.users, size.tenants, load)
+			})
 			cases := []workload{
 				{name: "sql", roles: raw},
 				{name: "orm", roles: native},
@@ -252,6 +259,66 @@ func seedScale(t *testing.T, db *sql.DB, users, tenants int) {
 	}
 }
 
+// staticReaders uses the same tenant membership as the database cases. The
+// application owns the directory and a single immutable reader catalog.
+func staticReaders(t *testing.T, users, tenants int) func(context.Context, string, string) (authz.Grants, error) {
+	t.Helper()
+	access, err := authz.New(authz.Catalog{
+		Permissions: []authz.Permission{"read"},
+		Roles:       map[authz.Role][]authz.Permission{"reader": {"read"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := make(map[string]string, users)
+	for id := range users {
+		scopes[strconv.Itoa(id)] = strconv.Itoa(id % tenants)
+	}
+	return func(ctx context.Context, scope, subject string) (authz.Grants, error) {
+		if err := ctx.Err(); err != nil {
+			return authz.Grants{}, err
+		}
+		if scopes[subject] != scope {
+			return authz.Grants{}, nil
+		}
+		return access.Grants("reader"), nil
+	}
+}
+
+// measureMemory seeds one revision per tenant. A million assignments in one
+// scope exceed the memory backend's 4 MiB encoded snapshot limit.
+func measureMemory(t *testing.T, meter *queryMeter, users, tenants int, load scaleLoad) {
+	t.Helper()
+	store := rbac.NewMemory()
+	for tenant := range tenants {
+		changes := make([]rbac.Change, 0, users/tenants+1)
+		changes = append(changes, rbac.Create("reader", "read"))
+		for id := tenant; id < users; id += tenants {
+			changes = append(changes, rbac.Assign(strconv.Itoa(id), "reader"))
+		}
+		scope := strconv.Itoa(tenant)
+		_, err := store.Apply(t.Context(), scope, "seed", 0, changes...)
+		if users == 1000000 && tenants == 1 {
+			if !errors.Is(err, rbac.ErrInvalid) {
+				t.Fatalf("expected oversized memory snapshot to fail, got %v", err)
+			}
+			view, err := store.Read(t.Context(), scope)
+			if err != nil || view.Revision() != 0 || len(view.Subjects()) != 0 || len(view.RoleNames()) != 0 {
+				t.Fatalf("oversized snapshot changed the store: revision %d, err %v", view.Revision(), err)
+			}
+			t.Log("memory snapshot exceeds 4 MiB, no revision committed")
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	measureScale(t, meter, workload{name: "memory", roles: store, memory: true}, users, tenants, load)
+	t.Run("cached", func(t *testing.T) {
+		measureScale(t, meter, workload{name: "memory-cache", roles: store, memory: true, local: true, checked: true}, users, tenants, load)
+	})
+}
+
 type scaleLoad struct {
 	operations, concurrency, edits int
 }
@@ -259,6 +326,8 @@ type scaleLoad struct {
 type workload struct {
 	name                     string
 	roles                    *rbac.Store
+	static                   func(context.Context, string, string) (authz.Grants, error)
+	memory                   bool
 	cached, mixed, hot, cold bool
 	local, checked, sweep    bool
 }
@@ -283,6 +352,10 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	grants := tc.static
+	if grants == nil {
+		grants = roles.Grants
 	}
 	rng := rand.New(rand.NewPCG(17, 91))
 	ids := make([]int, operations)
@@ -347,7 +420,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 			for i := w; i < operations; i += concurrency {
 				id := ids[i]
 				then := time.Now()
-				g, err := roles.Grants(reader, strconv.Itoa(id%tenants), strconv.Itoa(id))
+				g, err := grants(reader, strconv.Itoa(id%tenants), strconv.Itoa(id))
 				times[i] = time.Since(then)
 				if g.Require("write") == nil {
 					writes.Add(1)
@@ -375,7 +448,15 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	membershipReads := meter.memberships.Load()
 	// A populated slot may hold a different key. Only count reads that avoided membership SQL.
 	effectiveHits := reads - membershipReads
-	if membershipReads > reads || (!cached && effectiveHits != 0) || (cached && !mixed && cm.puts.Load() != membershipReads) {
+	if tc.static != nil || tc.memory {
+		if meter.Load() != 0 {
+			t.Fatal("in-process reader issued SQL")
+		}
+		effectiveHits = 0
+		if cached {
+			effectiveHits = reads - cm.puts.Load()
+		}
+	} else if membershipReads > reads || (!cached && effectiveHits != 0) || (cached && !mixed && cm.puts.Load() != membershipReads) {
 		t.Fatalf("inconsistent database or cache counters: %d reads, %d membership queries, %d fills", reads, membershipReads, cm.puts.Load())
 	}
 	if tc.sweep {
@@ -393,6 +474,10 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(retained.HeapAlloc)-int64(before.HeapAlloc),
 		float64(meter.Load())/float64(reads), effectiveHits, 100*float64(effectiveHits)/float64(reads), cm.puts.Load(), longest)
 	switch {
+	case tc.static != nil || tc.memory:
+		if cached && effectiveHits < reads*7/10 {
+			t.Fatal("skewed workload missed the 70 percent hit budget")
+		}
 	case !mixed && meter.rows.Load() != membershipReads:
 		t.Fatalf("%d targeted queries returned %d membership rows", membershipReads, meter.rows.Load())
 	case tc.checked && tc.hot && (meter.Load() < 1 || meter.Load() > reads || membershipReads != 0):

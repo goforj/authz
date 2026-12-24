@@ -42,6 +42,10 @@ Each of the two sweeps evicted 934,464 keys and retained 65,536. The test checke
 
 In the skewed workload, four in five requests sample 64 hot users and the rest sample the full population. In the 1,000-tenant case those 64 users each belong to a different tenant. Every reader checks an allowed read and a denied write. The test verifies the final membership and audit counts.
 
+The static and memory cases use the same subject sequence as the SQL and ORM cases. Setup runs before timing. The static directory maps subject IDs to tenants and resolves a fixed reader role. The memory store publishes one revision per tenant. Its cached variant uses the default checked per-user cache. For that variant the effective hit count is requests minus cache fills, including callers that shared a fill. Static and uncached memory cases have no grant cache.
+
+The memory store limits each encoded revision to 4 MiB. The single-tenant million-user case checks that the oversized snapshot fails with `rbac.ErrInvalid` and commits no roles, assignments or revision. The 1,000-tenant case fits because each snapshot has 1,000 assignments. Use persistent storage when a single scope can outgrow the snapshot limit.
+
 - `sql` and `orm` use persistent stores directly. The `-cache` variants use `WithCache` with revision-checked grants.
 - `orm-local` uses `NewCached` with `PerUser` and `SingleWriter: true`. The `-checked`, `-checked-hot` and `-peer-mixed` variants use the default primary revision check.
 - `-hot` uses only 64 prewarmed users. `-cold` and `-sweep` start empty and visit each selected user once.

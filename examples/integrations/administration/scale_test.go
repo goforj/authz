@@ -31,6 +31,7 @@ type membershipKey struct{}
 
 type queryMeter struct {
 	atomic.Int64
+	db          *sql.DB
 	memberships atomic.Int64
 	rows        atomic.Int64
 }
@@ -115,6 +116,7 @@ func TestScale(t *testing.T) {
 	cfg.RuntimeParams["search_path"] = schema
 	db := stdlib.OpenDB(*cfg)
 	defer db.Close()
+	meter.db = db
 	db.SetMaxOpenConns(32)
 	db.SetMaxIdleConns(32)
 	native, err := ormrbac.Open(db, orm.Config{Dialect: orm.Postgres}, "authz_")
@@ -387,6 +389,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	meter.reset()
+	poolBefore := meter.db.Stats()
 	var workers sync.WaitGroup
 	var completed, writes atomic.Int64
 	var longest time.Duration
@@ -440,6 +443,7 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 	}
 	workers.Wait()
 	elapsed := time.Since(start)
+	poolAfter := meter.db.Stats()
 	runtime.ReadMemStats(&after)
 	var retained runtime.MemStats
 	runtime.GC()
@@ -472,6 +476,8 @@ func measureScale(t *testing.T, meter *queryMeter, tc workload, users, tenants i
 		t.Logf("distinct_users=%d evictions=%d retained_keys=%d", reads, cm.evictions.Load(), retainedKeys)
 	}
 	slices.Sort(times)
+	t.Logf("pool_limit=%d pool_waits=%d pool_wait_time=%s", poolAfter.MaxOpenConnections,
+		poolAfter.WaitCount-poolBefore.WaitCount, poolAfter.WaitDuration-poolBefore.WaitDuration)
 	t.Logf("requests=%d workers=%d ops/s=%.0f p50=%s p95=%s p99=%s allocs/op=%d bytes/op=%d heap_delta=%d retained_delta=%d queries/op=%.3f effective_hits=%d hit_rate=%.2f%% fills=%d max_post_revoke_check=%s",
 		reads, concurrency, float64(reads)/elapsed.Seconds(),
 		times[operations/2], times[operations*95/100], times[operations*99/100],

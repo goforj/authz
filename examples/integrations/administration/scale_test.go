@@ -124,13 +124,15 @@ func TestScale(t *testing.T) {
 	if err := native.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := rbac.NewSQL(db, rbac.Postgres)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, size := range []struct{ users, tenants int }{{1000, 1}, {100000, 1}, {1000000, 1}, {1000000, 1000}} {
 		t.Run(fmt.Sprintf("%d-users-%d-tenants", size.users, size.tenants), func(t *testing.T) {
 			seedScale(t, db, size.users, size.tenants)
+			// Truncation reuses revision numbers. Each restored dataset needs a
+			// fresh store so a prior run cannot supply a graph for the same key.
+			raw, err := rbac.NewSQL(db, rbac.Postgres)
+			if err != nil {
+				t.Fatal(err)
+			}
 			native, err := ormrbac.Open(db, orm.Config{Dialect: orm.Postgres}, "authz_")
 			if err != nil {
 				t.Fatal(err)
